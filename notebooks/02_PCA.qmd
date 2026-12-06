@@ -111,7 +111,7 @@ Table: Highest contributions to Dimension 4
 |v306    | 2.273951|
 
 
-Table: Highest contributions to Dimension 4
+Table: Highest contributions to Dimension 5
 
 |feature |    Dim.5|
 |:-------|--------:|
