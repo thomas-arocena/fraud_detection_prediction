@@ -2,3 +2,4 @@
 **/*.quarto_ipynb
 data-raw/
 data-processed/
+.Rproj.user
