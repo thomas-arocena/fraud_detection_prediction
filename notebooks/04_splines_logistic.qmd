@@ -1,0 +1,79 @@
+---
+title: "Logistic Regression with Natural Splines"
+format: html
+execute: 
+  eval: false
+---
+
+```{r}
+#| label: setup
+set.seed(12112026)
+library("tidymodels")
+library("tidyverse")
+```
+
+Data Import & Target Preparation
+
+We load the user-level aggregated dataset (\`train_by_uid.csv\`). In \`01_fraudulent_client.qmd\`, \`is_fraud\` was averaged by \`uid\`, turning it into a proportion between 0 and 1. Here, we convert it into a binary classification target (\`"fraud"\` if at least one transaction for this \`uid\` was fraudulent, \`"legit"\` otherwise) so we can train a penalized logistic regression model.
+
+```{r}
+#| label: import-data
+data <- read_csv("data-processed/train_by_uid.csv") |> 
+  mutate(
+    is_fraud = factor(
+      if_else(is_fraud > 0, "fraud", "legit"),
+      levels = c("fraud", "legit")
+    )
+  )
+
+# Check class distribution
+data |> count(is_fraud) |> mutate(prop = n / sum(n))
+```
+
+\# Train / Validation / Test Split
+
+We use the exact same stratified split proportions (60% train, 15% validation, 25% test) as in \`03_elasticnet.qmd\` to ensure a fair comparison between models.
+
+```{r}
+#| label: split
+splits <- initial_validation_split(
+  data, 
+  prop = c(0.60, 0.15),
+  strata = is_fraud
+)
+
+data_train <- training(splits)
+data_val   <- validation(splits)
+data_test  <- testing(splits)
+data_other <- bind_rows(data_train, data_val)
+
+val_set <- validation_set(splits)
+```
+
+Feature Selection for Natural Splines
+
+Applying natural splines (\`step_ns\`) across all \~380 predictors would generate thousands of correlated columns and cause severe overfitting on sparse \`v\*\` variables. Instead, we identify the top 15 continuous predictors with the highest variance (excluding binary indicators) to model smooth non-linear effects, while keeping all other predictors as linear terms.
+
+```{r}
+#| label: select-spline-vars
+numeric_preds <- data_train |> 
+  select(-c(uid, is_fraud))
+
+# Select continuous predictors with > 10 unique values and highest variance
+spline_candidates <- numeric_preds |> 
+  summarise(across(everything(), \(x) n_distinct(x, na.rm = TRUE))) |> 
+  pivot_longer(everything(), names_to = "var", values_to = "n_unique") |> 
+  filter(n_unique > 10) |> 
+  pull(var)
+
+top_var_names <- numeric_preds |> 
+  select(all_of(spline_candidates)) |> 
+  summarise(across(everything(), \(x) var(x, na.rm = TRUE))) |> 
+  pivot_longer(everything(), names_to = "var", values_to = "variance") |> 
+  arrange(desc(variance)) |> 
+  slice_head(n = 15) |> 
+  pull(var)
+
+top_var_names
+
+```
