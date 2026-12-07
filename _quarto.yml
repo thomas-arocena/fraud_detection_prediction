@@ -2,6 +2,10 @@ project:
   type: website
   output-dir: docs
 
+format:
+  html:
+    theme: superhero
+
 website:
   navbar:
     background: primary
@@ -13,3 +17,4 @@ website:
       - notebooks\01_fraudulent_client.qmd
       - notebooks\02_PCA.qmd
       - notebooks\03_elasticnet.qmd
+      - notebooks\04_splines_logistic.qmd
