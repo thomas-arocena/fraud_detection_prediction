@@ -1,5 +1,5 @@
 ---
-title: "Logistic Regression with Natural Splines"
+title: "Logistic Regression (Transaction Level)"
 format: html
 execute: 
   eval: false
@@ -12,68 +12,160 @@ library("tidymodels")
 library("tidyverse")
 ```
 
-Data Import & Target Preparation
+Since `train_by_uid.csv` aggregates transaction-level indicators by computing their means, `is_fraud` represents the proportion of fraudulent transactions per client (`uid`).
 
-We load the user-level aggregated dataset (\`train_by_uid.csv\`). In \`01_fraudulent_client.qmd\`, \`is_fraud\` was averaged by \`uid\`, turning it into a proportion between 0 and 1. Here, we convert it into a binary classification target (\`"fraud"\` if at least one transaction for this \`uid\` was fraudulent, \`"legit"\` otherwise) so we can train a penalized logistic regression model.
+To fit a binary classification model (`logistic_reg()`), we convert this proportion into a two-level factor (`"1"` if the client has at least one fraudulent transaction, `"0"` otherwise). Note that in `yardstick`, the first factor level is treated as the event of interest by default.
 
 ```{r}
 #| label: import-data
-data <- read_csv("data-processed/train_by_uid.csv") |> 
+data <- read_csv("data-processed/train.csv") |> 
   mutate(
-    is_fraud = factor(
-      if_else(is_fraud > 0, "fraud", "legit"),
-      levels = c("fraud", "legit")
-    )
+    is_fraud = factor(if_else(is_fraud == 1, "1", "0"), levels = c("1", "0"))
   )
-
-# Check class distribution
-data |> count(is_fraud) |> mutate(prop = n / sum(n))
 ```
 
-\# Train / Validation / Test Split
+```{r}
+#| label: class-balance
+data |> 
+  count(is_fraud) |> 
+  mutate(proportion = n / sum(n)) |> 
+  knitr::kable(digits = 4, caption = "Transaction-level class distribution")
+```
 
-We use the exact same stratified split proportions (60% train, 15% validation, 25% test) as in \`03_elasticnet.qmd\` to ensure a fair comparison between models.
+We have mainly no fraud : 96.5%.
+
+Because fraudulent transactions represent only \~3.5% of the dataset, we use stratified sampling (`strata = is_fraud`) across the train, validation, and test splits.
 
 ```{r}
 #| label: split
 splits <- initial_validation_split(
   data, 
-  prop = c(0.60, 0.15),
+  prop = c(0.60, 0.15), 
   strata = is_fraud
 )
 
 data_train <- training(splits)
 data_val   <- validation(splits)
 data_test  <- testing(splits)
-data_other <- bind_rows(data_train, data_val)
 
 val_set <- validation_set(splits)
 ```
 
-Feature Selection for Natural Splines
+The raw merged dataset contains \~434 columns, including high-cardinality categorical features (`device_info`, `p_emaildomain`), skewed financial amounts (`transaction_amt`), missing values, and collinear `V` features. Our preprocessing pipeline handles each of these before fitting `glmnet`:
 
-Applying natural splines (\`step_ns\`) across all \~380 predictors would generate thousands of correlated columns and cause severe overfitting on sparse \`v\*\` variables. Instead, we identify the top 15 continuous predictors with the highest variance (excluding binary indicators) to model smooth non-linear effects, while keeping all other predictors as linear terms.
+1.  **ID roles:** Exclude `transaction_id` and `transaction_dt` from predictors.
+
+2.  **Categorical cleaning:** Assign missing categories to `"unknown"` (`step_unknown`), collapse rare categories below 1% frequency into `"other"` (`step_other`), and one-hot encode (`step_dummy`).
+
+3.  **Numeric cleaning:** Remove zero-variance columns (`step_zv`), impute missing numeric values with the median (`step_impute_median`), remove extreme collinearity above `0.90` (`step_corr`), and standardize all numeric predictors (`step_normalize`).
 
 ```{r}
-#| label: select-spline-vars
-numeric_preds <- data_train |> 
-  select(-c(uid, is_fraud))
+#| label: logit-recipe
+logit_rec <- 
+  recipe(is_fraud ~ ., data = data_train) |> 
+  update_role(transaction_id, transaction_dt, new_role = "id variable") |> 
+  step_mutate(across(where(is.logical), as.numeric)) |> 
+  step_string2factor(all_nominal_predictors()) |> 
+  step_unknown(all_nominal_predictors()) |> 
+  step_other(all_nominal_predictors(), threshold = 0.01) |> 
+  step_dummy(all_nominal_predictors()) |> 
+  step_zv(all_predictors()) |> 
+  step_impute_median(all_numeric_predictors()) |> 
+  step_corr(all_numeric_predictors(), threshold = 0.90) |> 
+  step_normalize(all_numeric_predictors())
+```
 
-# Select continuous predictors with > 10 unique values and highest variance
-spline_candidates <- numeric_preds |> 
-  summarise(across(everything(), \(x) n_distinct(x, na.rm = TRUE))) |> 
-  pivot_longer(everything(), names_to = "var", values_to = "n_unique") |> 
-  filter(n_unique > 10) |> 
-  pull(var)
+We specify a regularized logistic regression model using `glmnet`, tuning both the regularization penalty and the L1/L2 mixture parameter.
 
-top_var_names <- numeric_preds |> 
-  select(all_of(spline_candidates)) |> 
-  summarise(across(everything(), \(x) var(x, na.rm = TRUE))) |> 
-  pivot_longer(everything(), names_to = "var", values_to = "variance") |> 
-  arrange(desc(variance)) |> 
-  slice_head(n = 15) |> 
-  pull(var)
+```{r}
+#| label: untuned-model
+logit_mod <- 
+  logistic_reg(penalty = tune(), mixture = tune()) |> 
+  set_engine("glmnet")
 
-top_var_names
+logit_workflow <- 
+  workflow() |> 
+  add_model(logit_mod) |> 
+  add_recipe(logit_rec)
+```
 
+We now need to choose the hyperparameter. To do so we use a compact regular grid (5x3=15 candidate models) evaluated with ROC-AUC and PR-AUC.
+
+```{r}
+#| label: tuning-grid
+logit_grid <- grid_regular(
+  penalty(range = c(-4, -1)),
+  mixture(range = c(0, 1)),
+  levels = c(5, 3)
+)
+```
+
+```{r}
+#| label: params-tuning
+logit_res <- 
+  logit_workflow |> 
+  tune_grid(
+    val_set,
+    grid = logit_grid,
+    control = control_grid(save_pred = TRUE),
+    metrics = metric_set(roc_auc, pr_auc)
+  )
+```
+
+```{r}
+#| label: top-models
+logit_res |> 
+  show_best(metric = "roc_auc", n = 10) |> 
+  knitr::kable(digits = 4, caption = "Top 10 Penalized Logistic Regression Models (ROC-AUC)")
+
+best_logit <- select_best(logit_res, metric = "roc_auc")
+```
+
+```{r}
+#| label: plot-tuning
+autoplot(logit_res) +
+  theme_minimal() +
+  labs(title = "Hyperparameter Tuning Results (Transaction-Level Logistic Regression)")
+```
+
+Aller moins loin sur alpha et teser proportion intermédiaire entre 0 et 0.5
+
+We finalize the workflow with the best hyperparameters and evaluate generalization performance on the held-out test set via `last_fit()`.
+
+```{r}
+#| label: last-model
+last_logit_workflow <- 
+  logit_workflow |> 
+  finalize_workflow(best_logit)
+
+last_logit_res <- 
+  last_logit_workflow |> 
+  last_fit(
+    splits, 
+    metrics = metric_set(roc_auc, pr_auc, accuracy, sens, specificity)
+  )
+
+last_logit_res |> 
+  collect_metrics() |> 
+  knitr::kable(digits = 4, caption = "Test Set Metrics of Penalized Logistic Regression")
+```
+
+ROC Curve & Confusion Matrix :
+
+```{r}
+#| label: roc-curve
+test_preds <- last_logit_res |> collect_predictions()
+
+test_preds |> 
+  roc_curve(truth = is_fraud, .pred_1) |> 
+  autoplot() +
+  labs(title = "ROC Curve on Transaction Test Set")
+```
+
+```{r}
+#| label: conf-mat
+test_preds |> 
+  conf_mat(truth = is_fraud, estimate = .pred_class) |> 
+  autoplot(type = "heatmap") +
+  labs(title = "Confusion Matrix (Default 0.50 Threshold)")
 ```
