@@ -17,4 +17,5 @@ website:
       - notebooks\01_fraudulent_client.qmd
       - notebooks\02_PCA.qmd
       - notebooks\03_elasticnet.qmd
-      - notebooks\04_splines_logistic.qmd
+      - notebooks\04_logistic_regression.qmd
+      - notebooks\05_pcr_splines_logistic.qmd
