@@ -1,0 +1,271 @@
+---
+title: "Principal Component Logistic Regression & Non-Linear Splines"
+format: html
+execute: 
+  eval: false
+---
+
+```{r}
+#| label: setup
+set.seed(12112026)
+library("tidymodels")
+library("tidyverse")
+```
+
+In our previous notebooks, we observed two key structural characteristics of the IEEE-CIS Fraud Detection dataset:
+
+1.  **High Collinearity in Engineered Features (`02_PCA`):** The 339 anonymized `V` variables form tightly correlated blocks, with the first 5 principal components capturing over 32% of variance. Rather than relying solely on L1/L2 shrinkage across all raw `V` columns, we can compress them directly into orthogonal principal components inside a supervised `tidymodels` recipe (`step_pca()`).
+
+2.  **Non-Linear Effects of Transaction Amounts:** Standard logistic regression assumes a strictly monotonic linear relationship on the log-odds scale. However, in online payment fraud, risk often follows a **U-shaped or non-linear pattern**: fraudsters frequently execute tiny micro-transactions (e.g., \$1–\$5) to verify stolen card credentials (*card testing*) alongside high-value purchases. Using **natural cubic splines (`step_ns()`)** on `log(transaction_amt)` allows the logistic model to capture smooth non-linear risk curves while preserving full statistical interpretability.
+
+We load the merged transaction-level dataset (`data-processed/train.csv`) and use the exact same stratified split (`60%` train, `15%` validation, `25%` test) and random seed as `04_logistic_regression.qmd` to ensure a fair, apples-to-apples comparison.
+
+```{r}
+#| label: import-data
+data <- read_csv("data-processed/train.csv") |> 
+  mutate(
+    is_fraud = factor(if_else(is_fraud == 1, "1", "0"), levels = c("1", "0"))
+  )
+```
+
+```{r}
+#| label: split
+splits <- initial_validation_split(
+  data, 
+  prop = c(0.60, 0.15), 
+  strata = is_fraud
+)
+
+data_train <- training(splits)
+data_val   <- validation(splits)
+data_test  <- testing(splits)
+
+val_set <- validation_set(splits)
+```
+
+Before specifying the spline transformation, we visualize the empirical fraud rate across deciles of `transaction_amt` on the training set to verify whether fraud risk exhibits non-linear behavior.
+
+```{r}
+#| label: eda-amount-nonlinearity
+data_train |> 
+  mutate(amt_decile = ntile(transaction_amt, 10)) |> 
+  group_by(amt_decile) |> 
+  summarise(
+    median_amt = median(transaction_amt, na.rm = TRUE),
+    fraud_rate = mean(is_fraud == "1"),
+    n = n(),
+    .groups = "drop"
+  ) |> 
+  ggplot(aes(x = factor(amt_decile), y = fraud_rate, group = 1)) +
+  geom_line(color = "#2c7fb8", linewidth = 1) +
+  geom_point(color = "#2c7fb8", size = 2.5) +
+  scale_y_continuous(labels = scales::percent_format(accuracy = 0.1)) +
+  theme_minimal() +
+  labs(
+    title = "Empirical Fraud Rate Across Transaction Amount Deciles (Training Set)",
+    subtitle = "Non-monotonic variations motivate natural cubic splines over linear terms",
+    x = "Transaction Amount Decile (1 = Lowest, 10 = Highest)",
+    y = "Observed Fraud Rate"
+  )
+```
+
+To prevent high-variance `V` variables from dominating non-`V` predictors—and to avoid mixing categorical dummies into the PCA—we apply targeted transformations by variable group:
+
+1.  **ID & Logical Conversion:** Exclude `transaction_id` and `transaction_dt`, and convert logical flags (`m1`–`m9`, `id_35`–`id_38`) to numeric `0`/`1`.
+
+2.  **Categorical Encoding:** Assign `"unknown"` to missing categories, collapse rare levels below 1% into `"other"`, and one-hot encode (`step_dummy`).
+
+3.  **Imputation & Zero-Variance Filtering:** Remove constant columns (`step_zv`) and impute missing numeric values with the training median (`step_impute_median`).
+
+4.  **Non-Linear Spline Expansion:** Log-transform `transaction_amt` (`step_log(..., offset = 1)`) to reduce right-skewness, then expand it into natural cubic spline basis functions (`step_ns(..., deg_free = tune())`).
+
+5.  **Normalization & Targeted PCA on `V` Features:** Standardize all numeric predictors (`step_normalize`), then compress all `v1`–`v339` columns into orthogonal components (`step_pca(starts_with("v"), num_comp = tune())`).
+
+```{r}
+#| label: pcr-spline-recipe
+pcr_spline_rec <- 
+  recipe(is_fraud ~ ., data = data_train) |> 
+  update_role(transaction_id, transaction_dt, new_role = "id variable") |> 
+  step_mutate(across(where(is.logical), as.numeric)) |> 
+  step_string2factor(all_nominal_predictors()) |> 
+  step_unknown(all_nominal_predictors()) |> 
+  step_other(all_nominal_predictors(), threshold = 0.01) |> 
+  step_dummy(all_nominal_predictors()) |> 
+  step_zv(all_predictors()) |> 
+  step_impute_median(all_numeric_predictors()) |> 
+  step_log(transaction_amt, offset = 1) |> 
+  step_ns(transaction_amt, deg_free = tune()) |> 
+  step_normalize(all_numeric_predictors()) |> 
+  step_pca(starts_with("v"), num_comp = tune())
+```
+
+We combine the feature-engineering recipe with a penalized logistic regression (`glmnet`). Using `tune_grid()`, we jointly optimize:
+
+-   `num_comp`: Number of principal components extracted from the `V` block (`10`, `25`, `50`).
+
+-   `deg_free`: Degrees of freedom for the natural spline on `log(transaction_amt)` (`3`, `5`).
+
+-   `penalty` & `mixture`: Regularization strength and L1/L2 ratio.
+
+```{r}
+#| label: model-workflow
+pcr_logit_mod <- 
+  logistic_reg(penalty = tune(), mixture = tune()) |> 
+  set_engine("glmnet")
+
+pcr_logit_workflow <- 
+  workflow() |> 
+  add_model(pcr_logit_mod) |> 
+  add_recipe(pcr_spline_rec)
+
+```
+
+```{r}
+#| label: tuning-grid
+pcr_grid <- grid_regular(
+  num_comp(range = c(10, 50)),
+  deg_free(range = c(3, 5)),
+  penalty(range = c(-4, -1.5)),
+  mixture(range = c(0, 1)),
+  levels = c(3, 2, 4, 2)
+)
+
+```
+
+```{r}
+#| label: params-tuning
+pcr_res <- 
+  pcr_logit_workflow |> 
+  tune_grid(
+    val_set,
+    grid = pcr_grid,
+    control = control_grid(save_pred = FALSE),
+    metrics = metric_set(roc_auc, pr_auc)
+  )
+
+```
+
+```{r}
+#| label: top-models
+pcr_res |> 
+  show_best(metric = "roc_auc", n = 10) |> 
+  knitr::kable(
+    digits = 4, 
+    caption = "Top 10 PCR + Natural Spline Logistic Models (Validation ROC-AUC)"
+  )
+
+best_pcr <- select_best(pcr_res, metric = "roc_auc")
+best_pcr |> knitr::kable(caption = "Selected Optimal Hyperparameters")
+
+```
+
+```{r}
+#| label: plot-tuning
+autoplot(pcr_res) +
+  theme_minimal() +
+  labs(
+    title = "Validation ROC-AUC & PR-AUC Across PCA Components, Spline DoF, and Regularization"
+  )
+
+```
+
+We finalize the workflow with the best combination of principal components, spline degrees of freedom, and regularization penalty, then evaluate generalization performance on the unseen test set.
+
+```{r}
+#| label: last-fit
+last_pcr_workflow <- 
+  pcr_logit_workflow |> 
+  finalize_workflow(best_pcr)
+
+last_pcr_res <- 
+  last_pcr_workflow |> 
+  last_fit(
+    splits, 
+    metrics = metric_set(roc_auc, pr_auc, accuracy, sens, specificity)
+  )
+
+last_pcr_res |> 
+  collect_metrics() |> 
+  knitr::kable(
+    digits = 4, 
+    caption = "Held-Out Test Set Metrics: PCR + Natural Splines Logistic Regression"
+  )
+```
+
+```{r}
+#| label: curves
+test_preds_pcr <- last_pcr_res |> collect_predictions()
+
+p_roc <- test_preds_pcr |> 
+  roc_curve(truth = is_fraud, .pred_1) |> 
+  autoplot() +
+  labs(title = "ROC Curve (PCR + Splines)")
+
+p_pr <- test_preds_pcr |> 
+  pr_curve(truth = is_fraud, .pred_1) |> 
+  autoplot() +
+  labs(title = "Precision-Recall Curve (PCR + Splines)")
+
+p_roc
+p_pr
+
+```
+
+To inspect what the natural cubic spline learned, we vary `transaction_amt` across its empirical range while holding all other predictors at their training medians/modes, and plot the predicted fraud probability.
+
+```{r}
+#| label: plot-spline-effect
+fitted_wf <- last_pcr_res |> extract_workflow()
+
+amt_seq <- quantile(data_train$transaction_amt, probs = seq(0.01, 0.99, by = 0.01), na.rm = TRUE)
+
+# Construct a reference observation using training medians and modes
+ref_row <- data_train |> 
+  slice(1) |> 
+  mutate(
+    across(where(is.numeric) & !any_of(c("transaction_id", "transaction_dt", "transaction_amt")), 
+           ~ median(data_train[[cur_column()]], na.rm = TRUE)),
+    across(where(is.character), 
+           ~ names(sort(table(data_train[[cur_column()]]), decreasing = TRUE))[1]),
+    across(where(is.logical), 
+           ~ as.logical(round(mean(data_train[[cur_column()]], na.rm = TRUE))))
+  )
+
+grid_amt <- ref_row |> 
+  slice(rep(1, length(amt_seq))) |> 
+  mutate(transaction_amt = as.numeric(amt_seq))
+
+grid_amt$pred_fraud_prob <- predict(fitted_wf, new_data = grid_amt, type = "prob")$.pred_1
+
+ggplot(grid_amt, aes(x = transaction_amt, y = pred_fraud_prob)) +
+  geom_line(color = "#d95f02", linewidth = 1.1) +
+  scale_x_log10(labels = scales::dollar_format()) +
+  scale_y_continuous(labels = scales::percent_format(accuracy = 0.01)) +
+  theme_minimal() +
+  labs(
+    title = "Estimated Non-Linear Effect of Transaction Amount on Fraud Probability",
+    subtitle = "Ceteris paribus profile holding all other predictors at median/mode values",
+    x = "Transaction Amount (USD, Log Scale)",
+    y = "Predicted Fraud Probability"
+  )
+```
+
+Top standardized predictors (including principal components & spline bases) :
+
+```{r}
+#| label: top-features
+last_pcr_res |> 
+  extract_fit_parsnip() |> 
+  tidy() |> 
+  filter(term != "(Intercept)", estimate != 0) |> 
+  slice_max(abs(estimate), n = 15) |> 
+  mutate(term = fct_reorder(term, abs(estimate))) |> 
+  ggplot(aes(x = estimate, y = term, fill = estimate > 0)) +
+  geom_col(show.legend = FALSE) +
+  theme_minimal() +
+  labs(
+    title = "Top 15 Predictors in Final PCR + Splines Logistic Model",
+    x = "Log-Odds Coefficient (Standardized)",
+    y = NULL
+  )
+```
