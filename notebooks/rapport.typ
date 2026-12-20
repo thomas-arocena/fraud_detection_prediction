@@ -440,7 +440,7 @@
       affiliation: [],
       email: [] ),
     ),
-  date: [2026-01-01],
+  date: [2026-12-20],
   lang: "fr",
   font: ("Libertinus Serif",),
   fontsize: 10.5pt,

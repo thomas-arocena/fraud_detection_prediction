@@ -4,7 +4,7 @@ subtitle: "Analyse exploratoire, structuration des données et modélisation pr�
 author:
   - "AROCENA Thomas"
   - "BERTOZZO Thomas"
-date: "Décembre 2026"
+date: "12/20/2026"
 lang: fr
 bibliography: references.bib
 format:
