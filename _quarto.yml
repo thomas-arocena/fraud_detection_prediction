@@ -30,4 +30,4 @@ website:
           - text: "Comparaison des modèles"
             href: notebooks\07_comparaison_modeles.qmd
       - text: "Rapport"
-        href: https://thomas-arocena.github.io/fraud_detection_prediction/notebooks/rapport.pdf)
+        href: https://thomas-arocena.github.io/fraud_detection_prediction/notebooks/rapport.pdf
