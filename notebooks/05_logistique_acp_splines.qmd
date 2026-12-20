@@ -1,0 +1,231 @@
+---
+title: "Régression logistique avec ACP et splines"
+subtitle: "Réduction de dimension et prise en compte de la non-linéarité"
+lang: fr
+format:
+  html:
+    toc: true
+    toc-depth: 3
+    number-sections: true
+    code-fold: true
+    code-tools: true
+execute:
+  echo: true
+  warning: false
+  message: false
+---
+
+## Objectif
+
+Ce deuxième modèle reste une régression logistique pénalisée, mais enrichit le prétraitement de deux façons : une ACP ciblée sur les variables anonymisées `V1` à `V339`, et une spline naturelle sur le montant de transaction. Les données restent au niveau transaction.
+
+```{r}
+#| label: setup
+set.seed(12112026)
+library(tidyverse)
+library(tidymodels)
+dir.create("../results", showWarnings = FALSE, recursive = TRUE)
+```
+
+## Importation des données brutes
+
+Les données sont au niveau **transaction**. Le fichier `train_transaction.csv` contient les transactions et la variable cible `isFraud`. Le fichier `train_identity.csv` apporte des informations complémentaires pour une partie des transactions. La jointure est réalisée sur `TransactionID`, sans agrégation et sans construction d'identifiant client.
+
+```{r}
+#| label: import-data
+transactions <- read_csv("../data-raw/train_transaction.csv",
+                          show_col_types = FALSE)
+identities <- read_csv("../data-raw/train_identity.csv",
+                       show_col_types = FALSE)
+
+stopifnot("TransactionID" %in% names(transactions),
+          "TransactionID" %in% names(identities),
+          "isFraud" %in% names(transactions))
+
+data <- transactions |>
+  left_join(identities, by = "TransactionID") |>
+  mutate(
+    isFraud = factor(if_else(isFraud == 1, "1", "0"),
+                     levels = c("1", "0"))
+  )
+
+stopifnot(!anyDuplicated(data$TransactionID))
+
+rm(transactions, identities)
+gc()
+```
+
+## Répartition de la variable cible
+
+```{r}
+#| label: class-balance
+data |>
+  count(isFraud) |>
+  mutate(proportion = n / sum(n)) |>
+  knitr::kable(digits = 4,
+               caption = "Répartition des transactions légitimes et frauduleuses")
+```
+
+La classe `"1"` correspond à une transaction frauduleuse. Elle est placée en premier dans les niveaux du facteur afin d'être considérée comme l'événement positif par `yardstick`.
+## Découpage apprentissage, validation et test
+
+Pour maîtriser le pic mémoire, les trois modèles sont ajustés sur le même échantillon stratifié de 20 % des transactions. La sélection est faite séparément dans chaque classe, puis le même découpage est appliqué : 60 % apprentissage, 15 % validation et 25 % test. La graine est identique dans les trois notebooks afin de rendre les comparaisons reproductibles. Les proportions de classes sont préservées.
+
+Cette restriction implique que les performances décrivent ici une modélisation sur échantillon et non un entraînement sur la totalité des transactions.
+
+```{r}
+#| label: split
+set.seed(12112026)
+data_sample <- data |>
+  group_by(isFraud) |>
+  slice_sample(prop = 0.20) |>
+  ungroup()
+
+splits <- initial_validation_split(
+  data_sample,
+  prop = c(0.60, 0.15),
+  strata = isFraud
+)
+
+rm(data, data_sample)
+gc()
+val_set <- validation_set(splits)
+```
+
+## Exploration du montant des transactions
+
+```{r}
+#| label: amount-eda
+training(splits) |>
+  mutate(classe_montant = ntile(TransactionAmt, 10)) |>
+  group_by(classe_montant) |>
+  summarise(
+    montant_median = median(TransactionAmt, na.rm = TRUE),
+    taux_fraude = mean(isFraud == "1"),
+    effectif = n(),
+    .groups = "drop"
+  ) |>
+  ggplot(aes(classe_montant, taux_fraude)) +
+  geom_line(aes(group = 1)) +
+  geom_point(size = 2) +
+  scale_y_continuous(labels = scales::percent_format()) +
+  theme_minimal() +
+  labs(title = "Taux de fraude selon les déciles du montant",
+       x = "Décile de TransactionAmt", y = "Taux de fraude")
+```
+
+## Prétraitement : ACP ciblée et spline
+
+Les identifiants `TransactionID` et `TransactionDT` sont exclus des prédicteurs. Les variables catégorielles sont encodées et les valeurs manquantes traitées. Le montant est transformé par `log(1 + TransactionAmt)` puis représenté par une spline naturelle. Les variables `V` sont standardisées puis remplacées par leurs composantes principales.
+
+```{r}
+#| label: recipe
+data_train <- training(splits)
+
+v_vars <- names(data_train) |>
+  keep(~ str_detect(.x, "^V[0-9]+$"))
+
+stopifnot(length(v_vars) > 0)
+
+pcr_rec <- recipe(isFraud ~ ., data = data_train) |>
+  update_role(TransactionID, TransactionDT, new_role = "id variable") |>
+  step_mutate(across(where(is.logical), as.numeric)) |>
+  step_string2factor(all_nominal_predictors()) |>
+  step_unknown(all_nominal_predictors()) |>
+  step_other(all_nominal_predictors(), threshold = 0.01) |>
+  step_impute_median(all_numeric_predictors()) |>
+  step_dummy(all_nominal_predictors(), sparse = "yes") |>
+  step_zv(all_predictors()) |>
+  step_log(TransactionAmt, offset = 1) |>
+  step_ns(TransactionAmt, deg_free = tune()) |>
+  step_normalize(any_of(v_vars)) |>
+  step_pca(any_of(v_vars), num_comp = tune())
+
+rm(data_train)
+gc()
+```
+
+## Modèle et réglage des hyperparamètres
+
+La grille est réduite à huit combinaisons. L’ACP est limitée aux variables V1–V339 ; les variables indicatrices catégorielles restent en représentation creuse. L’échantillon de 20 % limite également le coût de la préparation répétée de l’ACP.
+
+```{r}
+#| label: tuning
+pcr_mod <- logistic_reg(penalty = tune(), mixture = tune()) |>
+  set_engine("glmnet")
+
+pcr_wf <- workflow() |>
+  add_model(pcr_mod) |>
+  add_recipe(pcr_rec)
+
+pcr_grid <- grid_regular(
+  num_comp(range = c(10L, 20L)),
+  deg_free(range = c(3L, 4L)),
+  penalty(range = c(-4, -2)),
+  mixture(range = c(0, 0.5)),
+  levels = c(2, 2, 2, 2)
+)
+
+pcr_res <- tune_grid(
+  pcr_wf,
+  resamples = val_set,
+  grid = pcr_grid,
+  metrics = metric_set(roc_auc, pr_auc),
+  control = control_grid(save_pred = FALSE, verbose = TRUE)
+)
+
+show_best(pcr_res, metric = "pr_auc", n = 10)
+best_pcr <- select_best(pcr_res, metric = "pr_auc")
+```
+
+## Évaluation finale sur le jeu de test
+
+Le modèle final est réajusté sur la partie apprentissage + validation de cet échantillon, puis évalué sur sa partie test.
+
+```{r}
+#| label: final-fit
+final_pcr_wf <- finalize_workflow(pcr_wf, best_pcr)
+
+# Conserver séparément les identifiants : la recette les exclut des prédicteurs.
+test_ids <- testing(splits) |> pull(TransactionID)
+
+last_pcr <- last_fit(
+  final_pcr_wf,
+  split = splits,
+  metrics = metric_set(roc_auc, pr_auc, accuracy, sens, spec)
+)
+
+metrics_pcr <- collect_metrics(last_pcr)
+pred_pcr <- collect_predictions(last_pcr)
+
+# Les prédictions de last_fit suivent l'ordre des observations du jeu de test.
+stopifnot(nrow(pred_pcr) == length(test_ids))
+pred_pcr <- pred_pcr |>
+  mutate(TransactionID = test_ids, .before = 1)
+rm(test_ids)
+gc()
+
+metrics_pcr |> knitr::kable(digits = 4)
+```
+
+```{r}
+#| label: curves
+pred_pcr |> roc_curve(truth = isFraud, .pred_1) |> autoplot() +
+  labs(title = "Courbe ROC — Logistique avec ACP et splines")
+
+pred_pcr |> pr_curve(truth = isFraud, .pred_1) |> autoplot() +
+  labs(title = "Courbe précision-rappel — Logistique avec ACP et splines")
+```
+
+## Export des prédictions
+
+```{r}
+#| label: export
+pred_pcr |>
+  transmute(TransactionID, isFraud,
+            prob_pcr = .pred_1,
+            class_pcr = .pred_class) |>
+  write_csv("../results/predictions_pcr.csv")
+
+write_csv(metrics_pcr, "../results/metrics_pcr.csv")
+```

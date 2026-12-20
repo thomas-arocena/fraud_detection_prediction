@@ -1,0 +1,793 @@
+---
+title: "Analyse exploratoire"
+subtitle: "Description des données, qualité, déséquilibre des classes et premières associations"
+lang: fr
+format:
+  html:
+    toc: true
+    toc-depth: 3
+    number-sections: true
+    code-fold: true
+    code-tools: true
+execute:
+  echo: true
+  warning: false
+  message: false
+---
+
+# Objectifs et périmètre
+
+Ce notebook réalise une analyse exploratoire des tables `train_transaction.csv` et
+`train_identity.csv` de la compétition IEEE-CIS Fraud Detection.
+
+Les objectifs sont de :
+
+- décrire la structure et les types des deux tables ;
+- contrôler les identifiants et la possibilité de les joindre ;
+- mesurer et visualiser les données manquantes ;
+- caractériser la variable cible `isFraud` et son déséquilibre ;
+- étudier quelques variables importantes et leurs associations descriptives avec la fraude.
+
+**Principe de travail :** aucune imputation, aucun rééquilibrage et aucune sélection de variables
+ne sont effectués dans cette phase. Les données originales sont conservées. Les analyses
+conditionnées par `isFraud` portent uniquement sur les données d'entraînement.
+
+# Préparation
+
+## Packages
+
+```{r}
+#| label: setup
+#| include: false
+
+set.seed(12112026)
+
+packages <- c(
+  "tidyverse",
+  "skimr",
+  "naniar",
+  "janitor",
+  "patchwork",
+  "scales",
+  "knitr"
+)
+
+packages_to_install <- setdiff(
+  packages,
+  rownames(installed.packages())
+)
+
+if (length(packages_to_install) > 0) {
+  install.packages(packages_to_install)
+}
+
+invisible(
+  lapply(packages, library, character.only = TRUE)
+)
+
+theme_set(
+  theme_minimal(base_size = 12) +
+    theme(
+      plot.title = element_text(face = "bold"),
+      legend.position = "bottom"
+    )
+)
+```
+
+## Chemins des fichiers
+
+Placer les deux fichiers CSV dans le dossier `data/` à côté de ce notebook.
+Adapter les chemins si nécessaire.
+
+```{r}
+path_transaction <- "../data-raw/train_transaction.csv"
+path_identity <- "../data-raw/train_identity.csv"
+
+# "../" nécessaire pour render le quarto car les notebooks ne sont pas à la racine du projet.
+# Commande en local 
+# path_transaction <- "data-raw/train_transaction.csv"
+# path_identity <- "data-raw/train_identity.csv"
+```
+
+## Importation
+
+Le paramètre `show_col_types = FALSE` évite l'affichage du détail des types à l'import.
+On conserve les noms de variables d'origine, qui correspondent à la documentation de la compétition.
+
+```{r}
+train_transaction <- readr::read_csv(
+  path_transaction,
+  show_col_types = FALSE,
+  progress = FALSE
+)
+
+train_identity <- readr::read_csv(
+  path_identity,
+  show_col_types = FALSE,
+  progress = FALSE
+)
+```
+
+```{r}
+dim_transaction <- dim(train_transaction)
+dim_identity <- dim(train_identity)
+
+tibble(
+  table = c("train_transaction", "train_identity"),
+  n_lignes = c(dim_transaction[1], dim_identity[1]),
+  n_colonnes = c(dim_transaction[2], dim_identity[2])
+) |>
+  knitr::kable(caption = "Dimensions des deux tables")
+```
+
+# Description générale des tables
+
+## Aperçu et structure
+
+```{r}
+glimpse(train_transaction)
+```
+
+```{r}
+glimpse(train_identity)
+```
+
+Les deux tables sont décrites séparément avant toute jointure. Cette étape permet de repérer
+les variables, leurs types importés et les éventuelles difficultés de typage.
+
+## Typologie des variables
+
+```{r}
+type_summary <- function(data, table_name) {
+  tibble(
+    table = table_name,
+    numeriques = sum(map_lgl(data, is.numeric)),
+    caracteres = sum(map_lgl(data, is.character)),
+    logiques = sum(map_lgl(data, is.logical)),
+    autres = sum(!map_lgl(data, ~
+      is.numeric(.x) || is.character(.x) || is.logical(.x)
+    ))
+  )
+}
+
+bind_rows(
+  type_summary(train_transaction, "train_transaction"),
+  type_summary(train_identity, "train_identity")
+) |>
+  knitr::kable(caption = "Nombre de variables par type R")
+```
+
+Le type R ne donne pas toujours le niveau de mesure statistique. Par exemple, une variable
+codée numériquement peut être un identifiant ou une catégorie. Les variables `card1`,
+`card2`, etc. ne doivent donc pas être automatiquement interprétées comme des mesures
+quantitatives continues.
+
+## Statistiques descriptives
+
+```{r}
+skimr::skim(train_transaction)
+```
+
+```{r}
+skimr::skim(train_identity)
+```
+
+`skim()` fournit un premier résumé automatique. Il sera complété par des analyses ciblées,
+car les statistiques calculées sur des codes numériques ne sont pas toujours interprétables.
+
+# Contrôle des identifiants et jointure
+
+## Unicité de `TransactionID`
+
+```{r}
+id_checks <- tibble(
+  table = c("train_transaction", "train_identity"),
+  n_lignes = c(nrow(train_transaction), nrow(train_identity)),
+  n_id_manquants = c(
+    sum(is.na(train_transaction$TransactionID)),
+    sum(is.na(train_identity$TransactionID))
+  ),
+  n_id_distincts = c(
+    n_distinct(train_transaction$TransactionID, na.rm = TRUE),
+    n_distinct(train_identity$TransactionID, na.rm = TRUE)
+  ),
+  n_id_dupliques = c(
+    sum(duplicated(train_transaction$TransactionID)),
+    sum(duplicated(train_identity$TransactionID))
+  )
+)
+
+id_checks |>
+  knitr::kable(caption = "Contrôle de l'identifiant TransactionID")
+```
+
+La jointure attendue est une relation plusieurs-vers-un : plusieurs transactions peuvent
+être associées à une ligne d'identité ? Dans ce jeu de données, `TransactionID` est censé
+identifier une transaction ; on vérifie donc l'unicité dans les deux tables avant de joindre.
+
+```{r}
+if (anyDuplicated(train_identity$TransactionID) > 0) {
+  stop("TransactionID n'est pas unique dans train_identity : examiner les doublons avant jointure.")
+}
+
+if (anyDuplicated(train_transaction$TransactionID) > 0) {
+  stop("TransactionID n'est pas unique dans train_transaction : examiner les doublons avant jointure.")
+}
+```
+
+## Couverture de la table identité
+
+```{r}
+identity_coverage <- train_transaction |>
+  summarise(
+    n_transactions = n(),
+    n_avec_identite = sum(TransactionID %in% train_identity$TransactionID),
+    n_sans_identite = sum(!TransactionID %in% train_identity$TransactionID),
+    proportion_avec_identite = mean(TransactionID %in% train_identity$TransactionID)
+  )
+
+identity_coverage |>
+  mutate(proportion_avec_identite = scales::percent(proportion_avec_identite, accuracy = 0.1)) |>
+  knitr::kable(caption = "Couverture de train_identity dans train_transaction")
+```
+
+L'absence de ligne correspondante dans `train_identity` n'est pas équivalente à une valeur
+manquante dans une variable d'identité, et ne signifie pas à elle seule qu'une transaction
+est frauduleuse.
+
+## Jointure
+
+```{r}
+train_data <- train_transaction |>
+  left_join(
+    train_identity,
+    by = "TransactionID",
+    relationship = "one-to-one"
+  )
+
+stopifnot(nrow(train_data) == nrow(train_transaction))
+```
+
+# Analyse de la variable cible
+
+## Vérification de `isFraud`
+
+```{r}
+train_transaction |>
+  count(isFraud, name = "effectif") |>
+  arrange(isFraud) |>
+  knitr::kable(caption = "Valeurs observées de isFraud")
+```
+
+On vérifie que la cible est bien binaire et qu'elle ne contient pas de valeur manquante.
+
+```{r}
+target_check <- train_transaction |>
+  summarise(
+    n_manquants = sum(is.na(isFraud)),
+    n_modalites = n_distinct(isFraud, na.rm = TRUE),
+    modalites = paste(sort(unique(na.omit(isFraud))), collapse = ", ")
+  )
+
+target_check |>
+  knitr::kable(caption = "Contrôle de la variable cible")
+```
+
+## Effectifs et proportions
+
+```{r}
+fraud_distribution <- train_transaction |>
+  count(isFraud, name = "effectif") |>
+  mutate(
+    classe = factor(
+      isFraud,
+      levels = c(0, 1),
+      labels = c("Légitime (0)", "Frauduleuse (1)")
+    ),
+    proportion = effectif / sum(effectif),
+    pourcentage = 100 * proportion
+  )
+
+fraud_distribution |>
+  select(classe, effectif, proportion, pourcentage) |>
+  knitr::kable(
+    digits = 3,
+    caption = "Répartition de la variable cible"
+  )
+```
+
+
+```{r}
+ggplot(
+  fraud_distribution,
+  aes(x = classe, y = pourcentage, fill = classe)
+) +
+  geom_col(width = 0.65, show.legend = FALSE) +
+  geom_text(
+    aes(label = paste0(
+      scales::number(pourcentage, accuracy = 0.01), " %\n(n = ",
+      scales::comma(effectif), ")"
+    )),
+    vjust = -0.25,
+    size = 4
+  ) +
+  scale_fill_manual(values = c("#4472C4", "#D97757")) +
+  scale_y_continuous(
+    labels = label_percent(scale = 1),
+    expand = expansion(mult = c(0, 0.18))
+  ) +
+  labs(
+    title = "Répartition des transactions selon la cible",
+    x = NULL,
+    y = "Proportion des transactions (%)"
+  )
+```
+
+
+```{r}
+fraud_rate <- train_transaction |>
+  summarise(
+    n = n(),
+    n_fraudes = sum(isFraud == 1, na.rm = TRUE),
+    taux_fraude = mean(isFraud == 1, na.rm = TRUE),
+    ratio_non_fraudes_fraudes =
+      sum(isFraud == 0, na.rm = TRUE) / sum(isFraud == 1, na.rm = TRUE)
+  )
+
+fraud_rate |>
+  mutate(
+    taux_fraude = scales::percent(taux_fraude, accuracy = 0.01)
+  ) |>
+  knitr::kable(
+    digits = 2,
+    caption = "Indicateurs synthétiques de déséquilibre"
+  )
+```
+
+Un classifieur qui prédirait toujours la classe majoritaire pourrait obtenir une accuracy
+élevée sans détecter aucune fraude. L'accuracy ne sera donc pas suffisante pour évaluer les
+futurs modèles. Le rappel, la précision, le F1-score et la courbe précision-rappel seront
+notamment à considérer lors de la modélisation.
+
+# Analyse des données manquantes
+
+## Taux de valeurs manquantes par variable
+
+```{r}
+missing_by_variable <- function(data) {
+  data |>
+    summarise(
+      across(everything(), ~ mean(is.na(.x)) * 100)
+    ) |>
+    pivot_longer(
+      cols = everything(),
+      names_to = "variable",
+      values_to = "taux_manquant"
+    ) |>
+    arrange(desc(taux_manquant))
+}
+
+missing_transaction <- missing_by_variable(train_transaction)
+missing_identity <- missing_by_variable(train_identity)
+```
+
+```{r}
+missing_transaction |>
+  summarise(
+    taux_manquant_moyen_sur_cellules = mean(
+      map_dbl(train_transaction, ~ mean(is.na(.x)))
+    ) * 100,
+    variables_completement_manquantes = sum(taux_manquant == 100),
+    variables_sans_manquant = sum(taux_manquant == 0)
+  ) |>
+  knitr::kable(digits = 2, caption = "Synthèse des valeurs manquantes — transactions")
+```
+
+```{r}
+missing_identity |>
+  summarise(
+    taux_manquant_moyen_sur_cellules = mean(
+      map_dbl(train_identity, ~ mean(is.na(.x)))
+    ) * 100,
+    variables_completement_manquantes = sum(taux_manquant == 100),
+    variables_sans_manquant = sum(taux_manquant == 0)
+  ) |>
+  knitr::kable(digits = 2, caption = "Synthèse des valeurs manquantes — identité")
+```
+
+
+## Variables les plus incomplètes
+
+```{r}
+missing_transaction |>
+  slice_max(taux_manquant, n = 30, with_ties = FALSE) |>
+  ggplot(aes(
+    x = reorder(variable, taux_manquant),
+    y = taux_manquant
+  )) +
+  geom_col(fill = "#4472C4") +
+  coord_flip() +
+  scale_y_continuous(
+    labels = label_percent(scale = 1),
+    limits = c(0, 100)
+  ) +
+  labs(
+    title = "Les 30 variables les plus incomplètes",
+    subtitle = "Table train_transaction",
+    x = NULL,
+    y = "Valeurs manquantes (%)"
+  )
+```
+
+```{r}
+missing_identity |>
+  slice_max(taux_manquant, n = 30, with_ties = FALSE) |>
+  ggplot(aes(
+    x = reorder(variable, taux_manquant),
+    y = taux_manquant
+  )) +
+  geom_col(fill = "#269B72") +
+  coord_flip() +
+  scale_y_continuous(
+    labels = label_percent(scale = 1),
+    limits = c(0, 100)
+  ) +
+  labs(
+    title = "Les 30 variables les plus incomplètes",
+    subtitle = "Table train_identity",
+    x = NULL,
+    y = "Valeurs manquantes (%)"
+  )
+```
+
+## Motifs de données manquantes
+
+La matrice complète peut être très dense avec plusieurs centaines de milliers de lignes.
+On visualise donc un échantillon de lignes pour rendre le graphique lisible.
+
+```{r}
+transaction_sample <- train_transaction |>
+  slice_sample(n = min(1000, nrow(train_transaction)))
+
+naniar::vis_miss(
+  transaction_sample,
+  warn_large_data = FALSE
+) +
+  labs(
+    title = "Motifs de valeurs manquantes",
+    subtitle = "Échantillon aléatoire de 1 000 transactions au maximum"
+  )
+```
+
+Pas de patern de valeur manquantes
+
+## Valeurs manquantes selon la classe
+
+La comparaison est menée sur quelques variables choisies à l'avance. Elle est descriptive :
+elle ne suffit pas à identifier le mécanisme de non-réponse (MCAR, MAR ou MNAR).
+
+```{r}
+variables_missing_cible <- c(
+  "card2", "dist1", "D1", "D2",
+  "P_emaildomain", "M1"
+)
+
+variables_missing_cible <- intersect(
+  variables_missing_cible,
+  names(train_transaction)
+)
+
+missing_by_class <- train_transaction |>
+  mutate(
+    classe = factor(
+      isFraud,
+      levels = c(0, 1),
+      labels = c("Légitime", "Frauduleuse")
+    )
+  ) |>
+  select(classe, all_of(variables_missing_cible)) |> 
+  mutate(across(all_of(variables_missing_cible), ~ is.na(.x))) |> 
+  pivot_longer(
+    cols = all_of(variables_missing_cible),
+    names_to = "variable",
+    values_to = "missing"
+    ) |> 
+  group_by(classe, variable) |>
+  summarise(
+    taux_manquant = mean(missing) * 100,
+    effectif = n(),
+    .groups = "drop"
+  )
+  
+ggplot(
+  missing_by_class,
+  aes(x = variable, y = taux_manquant, fill = classe)
+) +
+  geom_col(position = position_dodge(width = 0.8)) +
+  labs(
+    title = "Taux de valeurs manquantes selon la classe",
+    x = NULL,
+    y = "Valeurs manquantes (%)",
+    fill = "Classe"
+  )
+```
+
+# Analyse univariée de variables sélectionnées
+
+## Montant des transactions (`TransactionAmt`)
+
+```{r}
+train_transaction |>
+  summarise(
+    n = n(),
+    n_manquants = sum(is.na(TransactionAmt)),
+    moyenne = mean(TransactionAmt, na.rm = TRUE),
+    ecart_type = sd(TransactionAmt, na.rm = TRUE),
+    minimum = min(TransactionAmt, na.rm = TRUE),
+    q1 = quantile(TransactionAmt, 0.25, na.rm = TRUE),
+    mediane = median(TransactionAmt, na.rm = TRUE),
+    q3 = quantile(TransactionAmt, 0.75, na.rm = TRUE),
+    maximum = max(TransactionAmt, na.rm = TRUE)
+  ) |>
+  knitr::kable(digits = 2, caption = "Statistiques descriptives de TransactionAmt")
+```
+
+```{r}
+p_amount <- ggplot(
+  train_transaction,
+  aes(x = TransactionAmt)
+) +
+  geom_histogram(bins = 60, fill = "#4472C4", color = "white") +
+  labs(
+    title = "Distribution brute des montants",
+    x = "Montant de transaction",
+    y = "Effectif"
+  )
+
+p_amount_log <- ggplot(
+  train_transaction,
+  aes(x = log1p(TransactionAmt))
+) +
+  geom_histogram(bins = 60, fill = "#269B72", color = "white") +
+  labs(
+    title = "Distribution de log(1 + montant)",
+    x = "log(1 + TransactionAmt)",
+    y = "Effectif"
+  )
+
+p_amount + p_amount_log
+```
+
+La transformation logarithmique facilite la visualisation lorsque la distribution est
+fortement asymétrique. Elle ne remplace pas l'examen des valeurs extrêmes.
+
+## Variables qualitatives
+
+On commence par des variables dont les modalités sont relativement interprétables.
+Les modalités manquantes sont conservées dans les tableaux de fréquence.
+
+```{r}
+categorical_variables <- intersect(
+  c("ProductCD", "card4", "card6", "P_emaildomain", "R_emaildomain"),
+  names(train_transaction)
+)
+
+category_frequency <- function(data, variable) {
+  data |>
+    count(.data[[variable]], name = "effectif", .drop = FALSE) |>
+    mutate(
+      variable = variable,
+      modalite = if_else(
+        is.na(.data[[variable]]),
+        "(Manquant)",
+        as.character(.data[[variable]])
+      ),
+      proportion = effectif / sum(effectif)
+    ) |>
+    select(variable, modalite, effectif, proportion) |>
+    arrange(desc(effectif))
+}
+
+map_dfr(
+  categorical_variables,
+  ~ category_frequency(train_transaction, .x)
+) |>
+  group_by(variable) |>
+  slice_head(n = 15) |>
+  ungroup() |>
+  knitr::kable(digits = 3, caption = "Principales modalités des variables qualitatives")
+```
+
+Exemple de visualisation pour `ProductCD` :
+
+```{r}
+if ("ProductCD" %in% names(train_transaction)) {
+  train_transaction |>
+    mutate(ProductCD = forcats::fct_explicit_na(
+      as.factor(ProductCD),
+      na_level = "(Manquant)"
+    )) |>
+    count(ProductCD) |>
+    ggplot(aes(x = fct_reorder(ProductCD, n), y = n)) +
+    geom_col(fill = "#4472C4") +
+    coord_flip() +
+    scale_y_continuous(labels = label_comma()) +
+    labs(
+      title = "Effectifs par catégorie de produit",
+      x = "ProductCD",
+      y = "Nombre de transactions"
+    )
+}
+```
+
+# Premières analyses bivariées : fraude et variables explicatives
+
+Les taux par sous-groupe doivent toujours être interprétés avec leurs effectifs. Un taux
+élevé calculé sur un très petit groupe peut être particulièrement incertain.
+
+## Montant selon la classe
+
+```{r}
+ggplot(
+  train_transaction |> filter(!is.na(TransactionAmt)),
+  aes(
+    x = factor(isFraud, levels = c(0, 1),
+               labels = c("Légitime", "Frauduleuse")),
+    y = TransactionAmt,
+    fill = factor(isFraud)
+  )
+) +
+  geom_boxplot(outlier.alpha = 0.12, show.legend = FALSE) +
+  scale_y_log10() +
+  scale_fill_manual(values = c("0" = "#4472C4", "1" = "#D97757")) +
+  labs(
+    title = "Montant des transactions selon la classe",
+    x = NULL,
+    y = "Montant (échelle logarithmique)"
+  )
+```
+
+## Taux de fraude par catégorie
+
+Une fonction permet de produire un tableau homogène pour plusieurs variables catégorielles.
+
+```{r}
+fraud_rate_by <- function(data, variable, min_n = 1) {
+  data |>
+    filter(!is.na(isFraud)) |>
+    mutate(modalite = as.character(.data[[variable]])) |>
+    mutate(modalite = replace_na(modalite, "(Manquant)")) |>
+    group_by(modalite) |>
+    summarise(
+      n_transactions = n(),
+      n_fraudes = sum(isFraud == 1),
+      taux_fraude = mean(isFraud == 1),
+      .groups = "drop"
+    ) |>
+    filter(n_transactions >= min_n) |>
+    mutate(variable = variable) |>
+    arrange(desc(taux_fraude))
+}
+```
+
+```{r}
+if ("ProductCD" %in% names(train_transaction)) {
+  product_fraud <- fraud_rate_by(
+    train_transaction,
+    "ProductCD"
+  )
+
+  product_fraud |>
+    mutate(taux_fraude = scales::percent(taux_fraude, accuracy = 0.01)) |>
+    knitr::kable(caption = "Taux de fraude par ProductCD")
+}
+```
+
+
+```{r}
+if ("ProductCD" %in% names(train_transaction)) {
+  ggplot(
+    product_fraud,
+    aes(x = fct_reorder(modalite, taux_fraude), y = taux_fraude)
+  ) +
+    geom_col(fill = "#D97757") +
+    coord_flip() +
+    scale_y_continuous(labels = label_percent()) +
+    labs(
+      title = "Taux de fraude selon ProductCD",
+      x = "Catégorie de produit",
+      y = "Taux de fraude"
+    )
+}
+```
+
+On peut reproduire cette analyse pour `card4`, `card6`, `P_emaildomain` et `R_emaildomain`.
+Pour les variables à nombreuses modalités, il faut définir un seuil d'effectif minimal et
+éviter de surinterpréter les modalités rares.
+
+## Variables quantitatives selon la classe
+
+```{r}
+quantitative_candidates <- intersect(
+  c("TransactionAmt", "dist1", "dist2", "C1", "D1"),
+  names(train_transaction)
+)
+
+quantitative_summary_by_class <- train_transaction |>
+  select(isFraud, all_of(quantitative_candidates)) |>
+  pivot_longer(
+    cols = all_of(quantitative_candidates),
+    names_to = "variable",
+    values_to = "valeur"
+  ) |>
+  group_by(variable, isFraud) |>
+  summarise(
+    n_observe = sum(!is.na(valeur)),
+    moyenne = mean(valeur, na.rm = TRUE),
+    mediane = median(valeur, na.rm = TRUE),
+    q1 = quantile(valeur, 0.25, na.rm = TRUE),
+    q3 = quantile(valeur, 0.75, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+quantitative_summary_by_class |>
+  knitr::kable(digits = 2, caption = "Résumé des variables quantitatives selon isFraud")
+```
+
+
+# Première exploration temporelle
+
+`TransactionDT` est un temps relatif exprimé en secondes. Il ne faut pas le présenter
+directement comme une date calendaire sans connaître l'origine exacte du temps.
+
+```{r}
+if ("TransactionDT" %in% names(train_transaction)) {
+  train_transaction |>
+    mutate(temps_jours_relatif = TransactionDT / 86400) |>
+    ggplot(aes(x = temps_jours_relatif, fill = factor(isFraud))) +
+    geom_histogram(
+      bins = 50,
+      position = "identity",
+      alpha = 0.55
+    ) +
+    scale_fill_manual(
+      values = c("0" = "#4472C4", "1" = "#D97757"),
+      labels = c("Légitime", "Frauduleuse")
+    ) +
+    labs(
+      title = "Distribution temporelle des transactions",
+      x = "Temps relatif (jours)",
+      y = "Nombre de transactions",
+      fill = "Classe"
+    )
+}
+```
+
+Une étape ultérieure pourra consister à agréger les transactions par intervalles temporels,
+puis à comparer le volume de transactions et le taux de fraude. Il faudra éviter de déduire
+une saisonnalité calendaire sans disposer d'une origine temporelle fiable.
+
+# Synthèse et limites de cette première EDA
+
+À l'issue de ce notebook, les points à documenter dans le mémoire sont :
+
+1. La taille des tables et leur complémentarité.
+2. La qualité de `TransactionID` et la couverture de la table identité.
+3. Le taux de fraude et le niveau de déséquilibre.
+4. Les variables les plus touchées par les valeurs manquantes.
+5. Les différences descriptives entre transactions légitimes et frauduleuses.
+6. Les éventuelles limites d'interprétation liées aux variables anonymisées et aux modalités rares.
+
+**Précautions méthodologiques :**
+
+- Les associations observées ne démontrent pas de relations causales.
+- Les taux calculés sur de petits groupes sont incertains.
+- Les analyses sur les données d'entraînement ne préjugent pas des performances hors échantillon.
+- Les transformations, imputations, encodages et éventuelles méthodes de rééquilibrage devront être ajustés uniquement sur les données d'apprentissage lors de la modélisation, afin d'éviter les fuites d'information.
+- La séparation apprentissage/test devra tenir compte de la dimension temporelle de la problématique.
+
+# Informations sur l'environnement
+
+```{r}
+sessionInfo()
+```

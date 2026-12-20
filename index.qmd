@@ -1,11 +1,213 @@
 ---
-title: "IEEE-CIS Fraud Detection in R"
-subtitle: "Arocena Thomas & Bertozzo Thomas"
+title: "Détection de fraude bancaire"
+subtitle: "Analyse statistique sur le jeu de données IEEE-CIS"
+author: "Thomas AROCENA & Thomas BERTOZZO"
 date: last-modified
+lang: fr
+page-layout: full
+toc: false
 ---
 
-::: {.callout-caution}
-# Draft
+# Détection de fraude bancaire
 
-This is a draft website
-:::
+## Analyse statistique et modélisation prédictive
+
+La détection des transactions frauduleuses constitue un enjeu majeur pour les institutions financières. Avec l'augmentation du volume des transactions électroniques, l'identification automatique des comportements frauduleux représente un défi statistique et informatique important.
+
+Ce projet s'intéresse à la détection de fraude à partir du jeu de données **IEEE-CIS Fraud Detection**, issu d'une compétition organisée sur Kaggle en collaboration avec Vesta Corporation et l'Institute of Electrical and Electronics Engineers (IEEE).
+
+L'objectif est d'étudier les caractéristiques des transactions, d'identifier les structures sous-jacentes aux données et de développer des modèles statistiques capables de distinguer les transactions légitimes des transactions frauduleuses.
+
+[Consulter la compétition et les données sur Kaggle](https://www.kaggle.com/competitions/ieee-fraud-detection/data)
+
+---
+
+# 1. Contexte et problématique
+
+La détection de fraude bancaire est un problème de classification supervisée particulièrement complexe.
+
+Plusieurs difficultés caractérisent ce type de données :
+
+- **Déséquilibre des classes :** les transactions frauduleuses sont très minoritaires par rapport aux transactions légitimes.
+- **Grande dimension :** les données comportent de nombreuses variables transactionnelles et identifiants.
+- **Hétérogénéité :** les variables sont de natures différentes, avec des informations numériques, catégorielles et temporelles.
+- **Données manquantes :** une part importante des variables présente des valeurs absentes, qui peuvent elles-mêmes contenir de l'information.
+- **Structures complexes :** les transactions peuvent être liées par des identifiants communs, permettant potentiellement de retrouver des comportements ou profils récurrents.
+
+La problématique générale retenue est la suivante :
+
+> Dans quelle mesure les méthodes statistiques exploratoires et les algorithmes d'apprentissage automatique permettent-ils de caractériser et de détecter les transactions frauduleuses dans un environnement de données fortement déséquilibrées et de grande dimension ?
+
+Le travail vise également à étudier l'apport de la structuration des transactions autour d'identifiants communs, afin de rechercher une information complémentaire à l'échelle du client ou du profil transactionnel.
+
+---
+
+# 2. Présentation des données
+
+Le jeu de données IEEE-CIS Fraud Detection est constitué de deux ensembles principaux :
+
+| Fichier | Description |
+|:--|:--|
+| `train_transaction.csv` | Informations relatives aux transactions et variable cible |
+| `train_identity.csv` | Informations complémentaires relatives aux identités associées aux transactions |
+
+Les deux tables peuvent être rapprochées à l'aide de la variable `TransactionID`.
+
+La variable cible est `isFraud` :
+
+- `0` : transaction légitime ;
+- `1` : transaction frauduleuse.
+
+Le jeu de données comprend une grande diversité de variables décrivant les caractéristiques des transactions, les moyens de paiement, les informations relatives aux appareils et différents identifiants anonymisés.
+
+Cette richesse informationnelle constitue un intérêt particulier pour l'étude, mais nécessite un travail préalable de compréhension, de préparation et de structuration des données.
+
+---
+
+# 3. Démarche méthodologique
+
+L'étude suit une démarche progressive, allant de la compréhension des données à la comparaison de modèles prédictifs.
+
+## 3.1. Analyse exploratoire des données
+
+La première étape consiste à comprendre la structure du jeu de données et à identifier ses principales caractéristiques.
+
+Elle porte notamment sur :
+
+- La description générale des tables et des variables.
+- L'analyse des distributions et des statistiques descriptives.
+- L'étude du déséquilibre entre les classes.
+- L'analyse des valeurs manquantes.
+- L'identification des variables potentiellement informatives.
+- L'étude des relations entre les variables et la fraude.
+
+Cette étape permet de mieux comprendre les spécificités du jeu de données et d'orienter les choix méthodologiques ultérieurs.
+
+<!-- **Notebook :** [00 — Analyse exploratoire des données](notebooks/00_eda_ieee_fraud_detection.qmd) -->
+
+## 3.2. Reconstruction des profils clients
+
+Une difficulté importante du jeu de données réside dans l'anonymisation des informations relatives aux clients.
+
+Une approche complémentaire consiste à exploiter les identifiants disponibles pour rechercher des groupes de transactions partageant des caractéristiques communes.
+
+Cette démarche repose notamment sur la construction de clés d'agrégation et l'étude des répétitions d'identifiants.
+
+L'objectif est d'examiner si une structuration des transactions à une échelle plus large permet de faire émerger des profils ou comportements récurrents associés à la fraude.
+
+<!-- **Notebook :** [01 — Reconstruction des clients](notebooks/01_reconstruction_clients.qmd) -->
+
+## 3.3. Analyse en composantes principales
+
+Une analyse en composantes principales (ACP) est mobilisée dans une perspective exploratoire.
+
+Elle permet notamment d'étudier :
+
+- La structure de dépendance entre les variables.
+- Les principales dimensions de variabilité.
+- La proximité entre les observations.
+- La capacité des premières composantes à mettre en évidence une structuration liée à la fraude.
+
+L'objectif n'est pas nécessairement d'obtenir une séparation parfaite des classes, mais de mieux comprendre la structure multidimensionnelle des données.
+
+<!-- **Notebook :** [02 — Analyse en composantes principales](notebooks/02_ACP.qmd) -->
+
+## 3.4. Modélisation par régression logistique
+
+La régression logistique constitue une première approche de modélisation supervisée.
+
+Elle permet d'étudier les relations entre les caractéristiques des transactions et la probabilité de fraude.
+
+Son intérêt réside notamment dans son interprétabilité et dans la possibilité d'étudier l'influence des variables explicatives sur la prédiction.
+
+<!-- **Notebook :** [04 — Régression logistique](notebooks/04_regression_logistique.qmd) -->
+
+## 3.5. Régression logistique, ACP et splines
+
+Cette étape approfondit l'approche logistique en explorant différentes transformations des variables et des représentations de l'information.
+
+L'utilisation des splines permet notamment de prendre en compte des relations non linéaires entre certaines variables explicatives et la probabilité de fraude.
+
+L'intégration de composantes issues de l'ACP permet également d'étudier différentes représentations de l'information dans le cadre de la modélisation.
+
+<!-- **Notebook :** [05 — Logistique, ACP et splines](notebooks/05_logistique_acp_splines.qmd) -->
+
+## 3.6. Random Forest
+
+Une approche fondée sur les arbres de décision est ensuite étudiée avec l'algorithme Random Forest.
+
+Cette méthode permet de prendre en compte des relations non linéaires et des interactions entre variables, sans imposer une forme paramétrique particulière aux relations étudiées.
+
+Elle constitue une approche complémentaire à la régression logistique, notamment pour explorer la capacité de méthodes non linéaires à détecter les transactions frauduleuses.
+
+<!-- **Notebook :** [06 — Random Forest](notebooks/06_random_forest.qmd) -->
+
+## 3.7. Comparaison des modèles
+
+La dernière étape consiste à confronter les différentes approches de modélisation étudiées.
+
+L'objectif est d'évaluer leurs performances respectives et de discuter leurs avantages et leurs limites dans le contexte particulier de la détection de fraude.
+
+L'évaluation ne repose pas uniquement sur l'accuracy, peu adaptée à un problème fortement déséquilibré.
+
+Des indicateurs complémentaires sont privilégiés :
+
+- **ROC-AUC** : capacité globale de discrimination entre les classes.
+- **PR-AUC** : compromis entre précision et rappel, particulièrement pertinent lorsque la classe positive est rare.
+- **Sensibilité (Recall)** : proportion de fraudes effectivement détectées.
+- **Précision (Precision)** : proportion de transactions prédites frauduleuses qui le sont réellement.
+
+Cette comparaison permet de mettre en perspective les performances prédictives et les propriétés statistiques des différentes méthodes.
+
+<!-- **Notebook :** [07 — Comparaison des modèles](notebooks/07_comparaison_modeles.qmd) -->
+
+---
+
+# 4. Organisation du projet
+
+Le projet est organisé autour de notebooks Quarto indépendants, chacun correspondant à une étape de l'étude.
+
+| Notebook | Thématique |
+|:--|:--|
+| 00 | Analyse exploratoire des données |
+| 01 | Reconstruction des clients |
+| 02 | Analyse en composantes principales |
+| 04 | Régression logistique |
+| 05 | Logistique, ACP et splines |
+| 06 | Random Forest |
+| 07 | Comparaison des modèles |
+
+Cette organisation permet de documenter les choix méthodologiques, les traitements réalisés et les résultats obtenus à chaque étape.
+
+<!-- Les notebooks sont accessibles depuis le menu **Analyses** du site. -->
+
+---
+
+# 5. Environnement technique
+
+L'ensemble des analyses est réalisé avec le langage **R**, en privilégiant l'écosystème `tidyverse` pour la manipulation et la visualisation des données.
+
+Les principaux outils mobilisés comprennent :
+
+- `tidyverse` : manipulation, transformation et visualisation des données ;
+- `tidymodels` : construction, entraînement et évaluation des modèles prédictifs ;
+- `recipes` : préparation et prétraitement des données ;
+- `themis` : méthodes de traitement du déséquilibre des classes ;
+- `ggplot2` : représentations graphiques ;
+- `quarto` : rédaction et publication des analyses.
+
+Les notebooks sont rédigés au format `.qmd`, permettant de combiner code, explications méthodologiques, résultats et visualisations dans un même document.
+
+---
+
+# 6. Conclusion et perspectives
+
+La détection de fraude constitue un problème qui dépasse la simple application d'un algorithme de classification.
+
+La compréhension des données, l'identification des structures sous-jacentes, la prise en compte du déséquilibre des classes et la qualité de l'évaluation sont autant d'éléments déterminants pour construire une approche pertinente.
+
+Ce projet propose ainsi une démarche progressive, allant de l'analyse exploratoire à la modélisation prédictive, en passant par la reconstruction de profils transactionnels et l'étude de structures multivariées.
+
+L'objectif final est de mieux comprendre les mécanismes statistiques associés aux transactions frauduleuses et d'évaluer la capacité de différentes méthodes d'apprentissage à les identifier.
+
+---

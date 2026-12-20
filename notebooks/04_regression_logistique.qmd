@@ -1,0 +1,203 @@
+---
+title: "Régression logistique pénalisée"
+subtitle: "Modélisation de la fraude au niveau transaction"
+lang: fr
+format:
+  html:
+    toc: true
+    toc-depth: 3
+    number-sections: true
+    code-fold: true
+    code-tools: true
+execute:
+  echo: true
+  warning: false
+  message: false
+---
+
+## Objectif
+
+Construire un premier modèle de classification à partir des variables transactionnelles brutes, après jointure des fichiers `train_transaction.csv` et `train_identity.csv`. La régression logistique pénalisée (Elastic Net) permet de gérer un grand nombre de variables et une certaine colinéarité.
+
+```{r}
+#| label: setup
+set.seed(12112026)
+library(tidyverse)
+library(tidymodels)
+dir.create("../results", showWarnings = FALSE, recursive = TRUE)
+```
+
+## Importation des données brutes
+
+Les données sont au niveau **transaction**. Le fichier `train_transaction.csv` contient les transactions et la variable cible `isFraud`. Le fichier `train_identity.csv` apporte des informations complémentaires pour une partie des transactions. La jointure est réalisée sur `TransactionID`, sans agrégation et sans construction d'identifiant client.
+
+```{r}
+#| label: import-data
+transactions <- read_csv("../data-raw/train_transaction.csv",
+                          show_col_types = FALSE)
+identities <- read_csv("../data-raw/train_identity.csv",
+                       show_col_types = FALSE)
+
+stopifnot("TransactionID" %in% names(transactions),
+          "TransactionID" %in% names(identities),
+          "isFraud" %in% names(transactions))
+
+data <- transactions |>
+  left_join(identities, by = "TransactionID") |>
+  mutate(
+    isFraud = factor(if_else(isFraud == 1, "1", "0"),
+                     levels = c("1", "0"))
+  )
+
+stopifnot(!anyDuplicated(data$TransactionID))
+
+# Libérer les tables sources : seule la table jointe est nécessaire.
+rm(transactions, identities)
+gc()
+```
+
+## Répartition de la variable cible
+
+```{r}
+#| label: class-balance
+data |>
+  count(isFraud) |>
+  mutate(proportion = n / sum(n)) |>
+  knitr::kable(digits = 4,
+               caption = "Répartition des transactions légitimes et frauduleuses")
+```
+
+La classe `"1"` correspond à une transaction frauduleuse. Elle est placée en premier dans les niveaux du facteur afin d'être considérée comme l'événement positif par `yardstick`.
+## Découpage apprentissage, validation et test
+
+Pour maîtriser le pic mémoire, les trois modèles sont ajustés sur le même échantillon stratifié de 20 % des transactions. La sélection est faite séparément dans chaque classe, puis le même découpage est appliqué : 60 % apprentissage, 15 % validation et 25 % test. La graine est identique dans les trois notebooks afin de rendre les comparaisons reproductibles. Les proportions de classes sont préservées.
+
+Cette restriction implique que les performances décrivent ici une modélisation sur échantillon et non un entraînement sur la totalité des transactions.
+
+```{r}
+#| label: split
+set.seed(12112026)
+data_sample <- data |>
+  group_by(isFraud) |>
+  slice_sample(prop = 0.20) |>
+  ungroup()
+
+splits <- initial_validation_split(
+  data_sample,
+  prop = c(0.60, 0.15),
+  strata = isFraud
+)
+
+rm(data, data_sample)
+gc()
+val_set <- validation_set(splits)
+```
+
+## Prétraitement
+
+`TransactionID` et `TransactionDT` sont exclus des prédicteurs. Les variables catégorielles sont regroupées puis encodées en **matrice creuse**, ce qui évite de stocker en mémoire une grande quantité de zéros. Les variables numériques manquantes sont imputées par la médiane. Les indicatrices sont produites sous forme creuse. La standardisation est laissée au moteur `glmnet`, qui la réalise par défaut. Le réglage est volontairement limité à six combinaisons.
+
+On extrait uniquement le jeu d'apprentissage pour définir la recette, puis on libère immédiatement cette copie avant le réglage.
+
+```{r}
+#| label: recipe
+data_train <- training(splits)
+
+logit_rec <- recipe(isFraud ~ ., data = data_train) |>
+  update_role(TransactionID, TransactionDT, new_role = "id variable") |>
+  step_mutate(across(where(is.logical), as.numeric)) |>
+  step_string2factor(all_nominal_predictors()) |>
+  step_unknown(all_nominal_predictors()) |>
+  step_other(all_nominal_predictors(), threshold = 0.01) |>
+  step_impute_median(all_numeric_predictors()) |>
+  step_dummy(all_nominal_predictors(), sparse = "yes") |>
+  step_zv(all_predictors())
+
+rm(data_train)
+gc()
+```
+
+## Modèle et réglage des hyperparamètres
+
+Le paramètre `penalty` contrôle l'intensité de la régularisation. `mixture = 0` correspond à Ridge, `mixture = 1` à Lasso et les valeurs intermédiaires à Elastic Net. On explore des valeurs de mélange entre 0 et 0,5 avec une grille volontairement réduite à six combinaisons. Le calcul est séquentiel afin de limiter les pics de mémoire.
+
+```{r}
+#| label: workflow
+logit_mod <- logistic_reg(penalty = tune(), mixture = tune()) |>
+  set_engine("glmnet")
+
+logit_wf <- workflow() |>
+  add_model(logit_mod) |>
+  add_recipe(logit_rec)
+
+logit_grid <- grid_regular(
+  penalty(range = c(-4, -1.5)),
+  mixture(range = c(0, 0.5)),
+  levels = c(3, 2)
+)
+
+logit_res <- tune_grid(
+  logit_wf,
+  resamples = val_set,
+  grid = logit_grid,
+  metrics = metric_set(roc_auc, pr_auc),
+  control = control_grid(save_pred = FALSE, verbose = TRUE)
+)
+
+show_best(logit_res, metric = "pr_auc", n = 10)
+best_logit <- select_best(logit_res, metric = "pr_auc")
+```
+
+## Évaluation finale sur le jeu de test
+
+Le modèle final est réajusté sur la partie apprentissage + validation de cet échantillon, puis évalué sur sa partie test.
+
+```{r}
+#| label: final-fit
+final_logit_wf <- finalize_workflow(logit_wf, best_logit)
+
+# Conserver séparément les identifiants : la recette les exclut des prédicteurs.
+test_ids <- testing(splits) |> pull(TransactionID)
+
+last_logit <- last_fit(
+  final_logit_wf,
+  split = splits,
+  metrics = metric_set(roc_auc, pr_auc, accuracy, sens, spec)
+)
+
+metrics_logit <- collect_metrics(last_logit)
+pred_logit <- collect_predictions(last_logit)
+
+# Les prédictions de last_fit suivent l'ordre des observations du jeu de test.
+stopifnot(nrow(pred_logit) == length(test_ids))
+pred_logit <- pred_logit |>
+  mutate(TransactionID = test_ids, .before = 1)
+rm(test_ids)
+gc()
+
+metrics_logit |> knitr::kable(digits = 4)
+```
+
+```{r}
+#| label: curves
+pred_logit |> roc_curve(truth = isFraud, .pred_1) |> autoplot() +
+  labs(title = "Courbe ROC — Régression logistique pénalisée")
+
+pred_logit |> pr_curve(truth = isFraud, .pred_1) |> autoplot() +
+  labs(title = "Courbe précision-rappel — Régression logistique pénalisée")
+```
+
+## Export des prédictions
+
+L'identifiant de transaction sert uniquement à réaligner les prédictions dans le notebook comparatif ; il n'est pas utilisé comme variable explicative.
+
+```{r}
+#| label: export
+pred_logit |>
+  transmute(TransactionID, isFraud,
+            prob_logit = .pred_1,
+            class_logit = .pred_class) |>
+  write_csv("../results/predictions_logit.csv")
+
+write_csv(metrics_logit, "../results/metrics_logit.csv")
+```
