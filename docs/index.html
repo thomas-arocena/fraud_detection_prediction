@@ -1,14 +1,14 @@
 <!DOCTYPE html>
-<html xmlns="http://www.w3.org/1999/xhtml" lang="en" xml:lang="en"><head>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="fr" xml:lang="fr"><head>
 
 <meta charset="utf-8">
 <meta name="generator" content="quarto-1.11.9">
 
 <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=yes">
 
-<meta name="dcterms.date" content="2026-11-12">
+<meta name="author" content="Thomas AROCENA &amp; Thomas BERTOZZO">
 
-<title>IEEE-CIS Fraud Detection in R</title>
+<title>Détection de fraude bancaire</title>
 <style>
 /* Default styles provided by pandoc.
 ** See https://pandoc.org/MANUAL.html#variables-for-html for config info.
@@ -44,10 +44,10 @@ ul.task-list li input[type="checkbox"] {
 <script src="site_libs/quarto-html/tippy.umd.min.js"></script>
 <script src="site_libs/quarto-html/anchor.min.js"></script>
 <link href="site_libs/quarto-html/tippy.css" rel="stylesheet">
-<link href="site_libs/quarto-html/quarto-syntax-highlighting-dark-447e42e69aaa9833c0ba1b986f430b20.css" rel="stylesheet" id="quarto-text-highlighting-styles">
+<link href="site_libs/quarto-html/quarto-syntax-highlighting-63b5708e65d6cd79cd7618c58d0c21e7.css" rel="stylesheet" id="quarto-text-highlighting-styles">
 <script src="site_libs/bootstrap/bootstrap.min.js"></script>
 <link href="site_libs/bootstrap/bootstrap-icons.css" rel="stylesheet">
-<link href="site_libs/bootstrap/bootstrap-298ea2e39c27428f5ac78c65a882ce1b.min.css" rel="stylesheet" append-hash="true" id="quarto-bootstrap" data-mode="dark">
+<link href="site_libs/bootstrap/bootstrap-87e4ed74938be8ea159a929715af5193.min.css" rel="stylesheet" append-hash="true" id="quarto-bootstrap" data-mode="light">
 <script id="quarto-search-options" type="application/json">{
   "location": "navbar",
   "copy-button": false,
@@ -62,89 +62,114 @@ ul.task-list li input[type="checkbox"] {
   ],
   "show-item-context": false,
   "language": {
-    "search-no-results-text": "No results",
-    "search-matching-documents-text": "matching documents",
-    "search-copy-link-title": "Copy link to search",
-    "search-hide-matches-text": "Hide additional matches",
-    "search-more-match-text": "more match in this document",
-    "search-more-matches-text": "more matches in this document",
-    "search-clear-button-title": "Clear",
+    "search-no-results-text": "Pas de résultats",
+    "search-matching-documents-text": "documents trouvés",
+    "search-copy-link-title": "Copier le lien vers la recherche",
+    "search-hide-matches-text": "Cacher les correspondances additionnelles",
+    "search-more-match-text": "correspondance de plus dans ce document",
+    "search-more-matches-text": "correspondances de plus dans ce document",
+    "search-clear-button-title": "Effacer",
     "search-text-placeholder": "",
-    "search-detached-cancel-button-title": "Cancel",
-    "search-submit-button-title": "Submit",
-    "search-label": "Search"
+    "search-detached-cancel-button-title": "Annuler",
+    "search-submit-button-title": "Envoyer",
+    "search-label": "Recherche"
   }
 }</script>
 
 
 </head>
 
-<body class="nav-fixed fullcontent quarto-light"><a id="quarto-skip-link" class="visually-hidden-focusable" href="#quarto-document-content">Skip to main content</a>
+<body class="nav-fixed quarto-light"><a id="quarto-skip-link" class="visually-hidden-focusable" href="#quarto-document-content">Aller au contenu principal</a>
 
 <div id="quarto-search-results"></div>
   <header id="quarto-header" class="headroom fixed-top">
-    <nav class="navbar navbar-expand-lg " data-bs-theme="dark" aria-label="Site">
+    <nav class="navbar navbar-expand-lg " data-bs-theme="dark" aria-label="Site web">
       <div class="navbar-container container-fluid">
-          <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbarCollapse" aria-controls="navbarCollapse" aria-expanded="false" aria-label="Toggle navigation" onclick="if (window.quartoToggleHeadroom) { window.quartoToggleHeadroom(); }">
+          <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbarCollapse" aria-controls="navbarCollapse" aria-expanded="false" aria-label="Basculer la navigation" onclick="if (window.quartoToggleHeadroom) { window.quartoToggleHeadroom(); }">
   <span class="navbar-toggler-icon"></span>
 </button>
           <div class="collapse navbar-collapse" id="navbarCollapse">
             <ul class="navbar-nav navbar-nav-scroll me-auto">
   <li class="nav-item">
     <a class="nav-link active" href="./index.html" aria-current="page"> 
-<span class="menu-text">Home</span></a>
+<span class="menu-text">Accueil</span></a>
   </li>  
-  <li class="nav-item">
-    <a class="nav-link" href="./notebooks/00_data_import.html"> 
-<span class="menu-text">Data import</span></a>
+  <li class="nav-item dropdown ">
+    <a class="nav-link dropdown-toggle" href="#" id="nav-menu-analyses" role="link" data-bs-toggle="dropdown" aria-expanded="false">
+ <span class="menu-text">Analyses</span>
+    </a>
+    <ul class="dropdown-menu" aria-labelledby="nav-menu-analyses">    
+        <li>
+    <a class="dropdown-item" href="./notebooks/00_eda_ieee_fraud_detection.html">
+ <span class="dropdown-text">EDA</span></a>
   </li>  
-  <li class="nav-item">
-    <a class="nav-link" href="./notebooks/01_fraudulent_client.html"> 
-<span class="menu-text">Fraudulent Clients</span></a>
+        <li>
+    <a class="dropdown-item" href="./notebooks/01_reconstruction_clients.html">
+ <span class="dropdown-text">Reconstruction Clients</span></a>
   </li>  
-  <li class="nav-item">
-    <a class="nav-link" href="./notebooks/02_PCA.html"> 
-<span class="menu-text">PCA</span></a>
+        <li>
+    <a class="dropdown-item" href="./notebooks/02_ACP.html">
+ <span class="dropdown-text">ACP</span></a>
   </li>  
-  <li class="nav-item">
-    <a class="nav-link" href="./notebooks/03_elasticnet.html"> 
-<span class="menu-text">Elastic net</span></a>
+        <li>
+    <a class="dropdown-item" href="./notebooks/04_regression_logistique.html">
+ <span class="dropdown-text">Régression logistique pénalisée</span></a>
   </li>  
+        <li>
+    <a class="dropdown-item" href="./notebooks/05_logistique_acp_splines.html">
+ <span class="dropdown-text">Logistique ACP + Splines</span></a>
+  </li>  
+        <li>
+    <a class="dropdown-item" href="./notebooks/06_random_forest.html">
+ <span class="dropdown-text">Random Forest</span></a>
+  </li>  
+        <li>
+    <a class="dropdown-item" href="./notebooks/07_comparaison_modeles.html">
+ <span class="dropdown-text">Comparaison des modèles</span></a>
+  </li>  
+    </ul>
+  </li>
   <li class="nav-item">
-    <a class="nav-link" href="./notebooks/04_splines_logistic.html"> 
-<span class="menu-text">Logistic Regression with Natural Splines</span></a>
+    <a class="nav-link" href="https://thomas-arocena.github.io/fraud_detection_prediction/notebooks/rapport.pdf)"> 
+<span class="menu-text">Rapport</span></a>
   </li>  
 </ul>
           </div> <!-- /navcollapse -->
             <div class="quarto-navbar-tools">
 </div>
-            <div id="quarto-search" class="" title="Search"></div>
+            <div id="quarto-search" class="" title="Recherche"></div>
       </div> <!-- /container-fluid -->
     </nav>
 </header>
 <!-- content -->
-<div id="quarto-content" class="quarto-container page-columns page-rows-contents page-layout-article page-navbar">
+<div id="quarto-content" class="quarto-container page-columns page-rows-contents page-layout-full page-navbar">
 <!-- sidebar -->
 <!-- margin-sidebar -->
     
 <!-- main -->
-<main class="content" id="quarto-document-content" tabindex="-1">
+<main class="content column-page" id="quarto-document-content" tabindex="-1">
 
 <header id="title-block-header" class="quarto-title-block default">
 <div class="quarto-title">
-<h1 class="title">IEEE-CIS Fraud Detection in R</h1>
-<p class="subtitle lead">Arocena Thomas &amp; Bertozzo Thomas</p>
+<h1 class="title">Détection de fraude bancaire</h1>
+<p class="subtitle lead">Analyse statistique sur le jeu de données IEEE-CIS</p>
 </div>
 
 
 
-<div class="quarto-title-meta">
+<div class="quarto-title-meta column-page">
 
+    <div>
+    <div class="quarto-title-meta-heading">Auteur·rice</div>
+    <div class="quarto-title-meta-contents">
+             <p>Thomas AROCENA &amp; Thomas BERTOZZO </p>
+          </div>
+  </div>
     
     <div>
-    <div class="quarto-title-meta-heading">Published</div>
+    <div class="quarto-title-meta-heading">Date de publication</div>
     <div class="quarto-title-meta-contents">
-      <p class="date">November 12, 2026</p>
+      <p class="date">20 décembre 2026</p>
     </div>
   </div>
   
@@ -156,21 +181,217 @@ ul.task-list li input[type="checkbox"] {
 </header>
 
 
-<div class="callout callout-style-default callout-caution callout-titled">
-<div class="callout-header d-flex align-content-center">
-<div class="callout-icon-container">
-<i class="callout-icon"></i>
-</div>
-<div class="callout-title-container flex-fill">
-<span class="screen-reader-only">Caution</span>Draft
-</div>
-</div>
-<div class="callout-body-container callout-body">
-<p>This is a draft website</p>
-</div>
-</div>
+<section id="détection-de-fraude-bancaire" class="level1">
+<h1>Détection de fraude bancaire</h1>
+<section id="analyse-statistique-et-modélisation-prédictive" class="level2">
+<h2 class="anchored" data-anchor-id="analyse-statistique-et-modélisation-prédictive">Analyse statistique et modélisation prédictive</h2>
+<p>La détection des transactions frauduleuses constitue un enjeu majeur pour les institutions financières. Avec l’augmentation du volume des transactions électroniques, l’identification automatique des comportements frauduleux représente un défi statistique et informatique important.</p>
+<p>Ce projet s’intéresse à la détection de fraude à partir du jeu de données <strong>IEEE-CIS Fraud Detection</strong>, issu d’une compétition organisée sur Kaggle en collaboration avec Vesta Corporation et l’Institute of Electrical and Electronics Engineers (IEEE).</p>
+<p>L’objectif est d’étudier les caractéristiques des transactions, d’identifier les structures sous-jacentes aux données et de développer des modèles statistiques capables de distinguer les transactions légitimes des transactions frauduleuses.</p>
+<p><a href="https://www.kaggle.com/competitions/ieee-fraud-detection/data">Consulter la compétition et les données sur Kaggle</a></p>
+<hr>
+</section>
+</section>
+<section id="contexte-et-problématique" class="level1">
+<h1>1. Contexte et problématique</h1>
+<p>La détection de fraude bancaire est un problème de classification supervisée particulièrement complexe.</p>
+<p>Plusieurs difficultés caractérisent ce type de données :</p>
+<ul>
+<li><strong>Déséquilibre des classes :</strong> les transactions frauduleuses sont très minoritaires par rapport aux transactions légitimes.</li>
+<li><strong>Grande dimension :</strong> les données comportent de nombreuses variables transactionnelles et identifiants.</li>
+<li><strong>Hétérogénéité :</strong> les variables sont de natures différentes, avec des informations numériques, catégorielles et temporelles.</li>
+<li><strong>Données manquantes :</strong> une part importante des variables présente des valeurs absentes, qui peuvent elles-mêmes contenir de l’information.</li>
+<li><strong>Structures complexes :</strong> les transactions peuvent être liées par des identifiants communs, permettant potentiellement de retrouver des comportements ou profils récurrents.</li>
+</ul>
+<p>La problématique générale retenue est la suivante :</p>
+<blockquote class="blockquote">
+<p>Dans quelle mesure les méthodes statistiques exploratoires et les algorithmes d’apprentissage automatique permettent-ils de caractériser et de détecter les transactions frauduleuses dans un environnement de données fortement déséquilibrées et de grande dimension ?</p>
+</blockquote>
+<p>Le travail vise également à étudier l’apport de la structuration des transactions autour d’identifiants communs, afin de rechercher une information complémentaire à l’échelle du client ou du profil transactionnel.</p>
+<hr>
+</section>
+<section id="présentation-des-données" class="level1">
+<h1>2. Présentation des données</h1>
+<p>Le jeu de données IEEE-CIS Fraud Detection est constitué de deux ensembles principaux :</p>
+<table class="caption-top table">
+<colgroup>
+<col style="width: 50%">
+<col style="width: 50%">
+</colgroup>
+<thead>
+<tr class="header">
+<th style="text-align: left;">Fichier</th>
+<th style="text-align: left;">Description</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td style="text-align: left;"><code>train_transaction.csv</code></td>
+<td style="text-align: left;">Informations relatives aux transactions et variable cible</td>
+</tr>
+<tr class="even">
+<td style="text-align: left;"><code>train_identity.csv</code></td>
+<td style="text-align: left;">Informations complémentaires relatives aux identités associées aux transactions</td>
+</tr>
+</tbody>
+</table>
+<p>Les deux tables peuvent être rapprochées à l’aide de la variable <code>TransactionID</code>.</p>
+<p>La variable cible est <code>isFraud</code> :</p>
+<ul>
+<li><code>0</code> : transaction légitime ;</li>
+<li><code>1</code> : transaction frauduleuse.</li>
+</ul>
+<p>Le jeu de données comprend une grande diversité de variables décrivant les caractéristiques des transactions, les moyens de paiement, les informations relatives aux appareils et différents identifiants anonymisés.</p>
+<p>Cette richesse informationnelle constitue un intérêt particulier pour l’étude, mais nécessite un travail préalable de compréhension, de préparation et de structuration des données.</p>
+<hr>
+</section>
+<section id="démarche-méthodologique" class="level1">
+<h1>3. Démarche méthodologique</h1>
+<p>L’étude suit une démarche progressive, allant de la compréhension des données à la comparaison de modèles prédictifs.</p>
+<section id="analyse-exploratoire-des-données" class="level2">
+<h2 class="anchored" data-anchor-id="analyse-exploratoire-des-données">3.1. Analyse exploratoire des données</h2>
+<p>La première étape consiste à comprendre la structure du jeu de données et à identifier ses principales caractéristiques.</p>
+<p>Elle porte notamment sur :</p>
+<ul>
+<li>La description générale des tables et des variables.</li>
+<li>L’analyse des distributions et des statistiques descriptives.</li>
+<li>L’étude du déséquilibre entre les classes.</li>
+<li>L’analyse des valeurs manquantes.</li>
+<li>L’identification des variables potentiellement informatives.</li>
+<li>L’étude des relations entre les variables et la fraude.</li>
+</ul>
+<p>Cette étape permet de mieux comprendre les spécificités du jeu de données et d’orienter les choix méthodologiques ultérieurs.</p>
+<!-- **Notebook :** [00 — Analyse exploratoire des données](notebooks/00_eda_ieee_fraud_detection.qmd) -->
+</section>
+<section id="reconstruction-des-profils-clients" class="level2">
+<h2 class="anchored" data-anchor-id="reconstruction-des-profils-clients">3.2. Reconstruction des profils clients</h2>
+<p>Une difficulté importante du jeu de données réside dans l’anonymisation des informations relatives aux clients.</p>
+<p>Une approche complémentaire consiste à exploiter les identifiants disponibles pour rechercher des groupes de transactions partageant des caractéristiques communes.</p>
+<p>Cette démarche repose notamment sur la construction de clés d’agrégation et l’étude des répétitions d’identifiants.</p>
+<p>L’objectif est d’examiner si une structuration des transactions à une échelle plus large permet de faire émerger des profils ou comportements récurrents associés à la fraude.</p>
+<!-- **Notebook :** [01 — Reconstruction des clients](notebooks/01_reconstruction_clients.qmd) -->
+</section>
+<section id="analyse-en-composantes-principales" class="level2">
+<h2 class="anchored" data-anchor-id="analyse-en-composantes-principales">3.3. Analyse en composantes principales</h2>
+<p>Une analyse en composantes principales (ACP) est mobilisée dans une perspective exploratoire.</p>
+<p>Elle permet notamment d’étudier :</p>
+<ul>
+<li>La structure de dépendance entre les variables.</li>
+<li>Les principales dimensions de variabilité.</li>
+<li>La proximité entre les observations.</li>
+<li>La capacité des premières composantes à mettre en évidence une structuration liée à la fraude.</li>
+</ul>
+<p>L’objectif n’est pas nécessairement d’obtenir une séparation parfaite des classes, mais de mieux comprendre la structure multidimensionnelle des données.</p>
+<!-- **Notebook :** [02 — Analyse en composantes principales](notebooks/02_ACP.qmd) -->
+</section>
+<section id="modélisation-par-régression-logistique" class="level2">
+<h2 class="anchored" data-anchor-id="modélisation-par-régression-logistique">3.4. Modélisation par régression logistique</h2>
+<p>La régression logistique constitue une première approche de modélisation supervisée.</p>
+<p>Elle permet d’étudier les relations entre les caractéristiques des transactions et la probabilité de fraude.</p>
+<p>Son intérêt réside notamment dans son interprétabilité et dans la possibilité d’étudier l’influence des variables explicatives sur la prédiction.</p>
+<!-- **Notebook :** [04 — Régression logistique](notebooks/04_regression_logistique.qmd) -->
+</section>
+<section id="régression-logistique-acp-et-splines" class="level2">
+<h2 class="anchored" data-anchor-id="régression-logistique-acp-et-splines">3.5. Régression logistique, ACP et splines</h2>
+<p>Cette étape approfondit l’approche logistique en explorant différentes transformations des variables et des représentations de l’information.</p>
+<p>L’utilisation des splines permet notamment de prendre en compte des relations non linéaires entre certaines variables explicatives et la probabilité de fraude.</p>
+<p>L’intégration de composantes issues de l’ACP permet également d’étudier différentes représentations de l’information dans le cadre de la modélisation.</p>
+<!-- **Notebook :** [05 — Logistique, ACP et splines](notebooks/05_logistique_acp_splines.qmd) -->
+</section>
+<section id="random-forest" class="level2">
+<h2 class="anchored" data-anchor-id="random-forest">3.6. Random Forest</h2>
+<p>Une approche fondée sur les arbres de décision est ensuite étudiée avec l’algorithme Random Forest.</p>
+<p>Cette méthode permet de prendre en compte des relations non linéaires et des interactions entre variables, sans imposer une forme paramétrique particulière aux relations étudiées.</p>
+<p>Elle constitue une approche complémentaire à la régression logistique, notamment pour explorer la capacité de méthodes non linéaires à détecter les transactions frauduleuses.</p>
+<!-- **Notebook :** [06 — Random Forest](notebooks/06_random_forest.qmd) -->
+</section>
+<section id="comparaison-des-modèles" class="level2">
+<h2 class="anchored" data-anchor-id="comparaison-des-modèles">3.7. Comparaison des modèles</h2>
+<p>La dernière étape consiste à confronter les différentes approches de modélisation étudiées.</p>
+<p>L’objectif est d’évaluer leurs performances respectives et de discuter leurs avantages et leurs limites dans le contexte particulier de la détection de fraude.</p>
+<p>L’évaluation ne repose pas uniquement sur l’accuracy, peu adaptée à un problème fortement déséquilibré.</p>
+<p>Des indicateurs complémentaires sont privilégiés :</p>
+<ul>
+<li><strong>ROC-AUC</strong> : capacité globale de discrimination entre les classes.</li>
+<li><strong>PR-AUC</strong> : compromis entre précision et rappel, particulièrement pertinent lorsque la classe positive est rare.</li>
+<li><strong>Sensibilité (Recall)</strong> : proportion de fraudes effectivement détectées.</li>
+<li><strong>Précision (Precision)</strong> : proportion de transactions prédites frauduleuses qui le sont réellement.</li>
+</ul>
+<p>Cette comparaison permet de mettre en perspective les performances prédictives et les propriétés statistiques des différentes méthodes.</p>
+<!-- **Notebook :** [07 — Comparaison des modèles](notebooks/07_comparaison_modeles.qmd) -->
+<hr>
+</section>
+</section>
+<section id="organisation-du-projet" class="level1">
+<h1>4. Organisation du projet</h1>
+<p>Le projet est organisé autour de notebooks Quarto indépendants, chacun correspondant à une étape de l’étude.</p>
+<table class="caption-top table">
+<thead>
+<tr class="header">
+<th style="text-align: left;">Notebook</th>
+<th style="text-align: left;">Thématique</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td style="text-align: left;">00</td>
+<td style="text-align: left;">Analyse exploratoire des données</td>
+</tr>
+<tr class="even">
+<td style="text-align: left;">01</td>
+<td style="text-align: left;">Reconstruction des clients</td>
+</tr>
+<tr class="odd">
+<td style="text-align: left;">02</td>
+<td style="text-align: left;">Analyse en composantes principales</td>
+</tr>
+<tr class="even">
+<td style="text-align: left;">04</td>
+<td style="text-align: left;">Régression logistique</td>
+</tr>
+<tr class="odd">
+<td style="text-align: left;">05</td>
+<td style="text-align: left;">Logistique, ACP et splines</td>
+</tr>
+<tr class="even">
+<td style="text-align: left;">06</td>
+<td style="text-align: left;">Random Forest</td>
+</tr>
+<tr class="odd">
+<td style="text-align: left;">07</td>
+<td style="text-align: left;">Comparaison des modèles</td>
+</tr>
+</tbody>
+</table>
+<p>Cette organisation permet de documenter les choix méthodologiques, les traitements réalisés et les résultats obtenus à chaque étape.</p>
+<!-- Les notebooks sont accessibles depuis le menu **Analyses** du site. -->
+<hr>
+</section>
+<section id="environnement-technique" class="level1">
+<h1>5. Environnement technique</h1>
+<p>L’ensemble des analyses est réalisé avec le langage <strong>R</strong>, en privilégiant l’écosystème <code>tidyverse</code> pour la manipulation et la visualisation des données.</p>
+<p>Les principaux outils mobilisés comprennent :</p>
+<ul>
+<li><code>tidyverse</code> : manipulation, transformation et visualisation des données ;</li>
+<li><code>tidymodels</code> : construction, entraînement et évaluation des modèles prédictifs ;</li>
+<li><code>recipes</code> : préparation et prétraitement des données ;</li>
+<li><code>themis</code> : méthodes de traitement du déséquilibre des classes ;</li>
+<li><code>ggplot2</code> : représentations graphiques ;</li>
+<li><code>quarto</code> : rédaction et publication des analyses.</li>
+</ul>
+<p>Les notebooks sont rédigés au format <code>.qmd</code>, permettant de combiner code, explications méthodologiques, résultats et visualisations dans un même document.</p>
+<hr>
+</section>
+<section id="conclusion-et-perspectives" class="level1">
+<h1>6. Conclusion et perspectives</h1>
+<p>La détection de fraude constitue un problème qui dépasse la simple application d’un algorithme de classification.</p>
+<p>La compréhension des données, l’identification des structures sous-jacentes, la prise en compte du déséquilibre des classes et la qualité de l’évaluation sont autant d’éléments déterminants pour construire une approche pertinente.</p>
+<p>Ce projet propose ainsi une démarche progressive, allant de l’analyse exploratoire à la modélisation prédictive, en passant par la reconstruction de profils transactionnels et l’étude de structures multivariées.</p>
+<p>L’objectif final est de mieux comprendre les mécanismes statistiques associés aux transactions frauduleuses et d’évaluer la capacité de différentes méthodes d’apprentissage à les identifier.</p>
+<hr>
 
 
+</section>
 
 </main> <!-- /main -->
 <script id="quarto-html-after-body" type="application/javascript">
@@ -198,12 +419,12 @@ ul.task-list li input[type="checkbox"] {
       // flash "checked"
       button.classList.add('code-copy-button-checked');
       var currentTitle = button.getAttribute("title");
-      button.setAttribute("title", "Copied!");
+      button.setAttribute("title", "Copié");
       let tooltip;
       if (window.bootstrap) {
         button.setAttribute("data-bs-toggle", "tooltip");
         button.setAttribute("data-bs-placement", "left");
-        button.setAttribute("data-bs-title", "Copied!");
+        button.setAttribute("data-bs-title", "Copié");
         tooltip = new bootstrap.Tooltip(button, 
           { trigger: "manual", 
             customClass: "code-copy-button-tooltip",
@@ -647,7 +868,7 @@ ul.task-list li input[type="checkbox"] {
   });
   </script>
   <script type="application/javascript">
-  window.quartoScrollableRegionsLabels = {"code":"Scrollable code","output":"Scrollable output"};
+  window.quartoScrollableRegionsLabels = {"code":"Code défilable","output":"Sortie défilable"};
   </script>
 </div> <!-- /content -->
 
