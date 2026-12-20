@@ -1,0 +1,356 @@
+---
+title: "ACP"
+subtitle: "Analyse en composantes principales : Exploration non supervisée de la structure des données"
+format:
+  html:
+    toc: true
+    toc-depth: 3
+    number-sections: true
+    code-fold: show
+execute:
+  echo: true
+  warning: false
+  message: false
+---
+
+# Objectifs et démarche
+
+Ce notebook prolonge l'analyse du jeu de données agrégé par client (`train_transaction_with_uid.csv`). Il a un objectif exclusivement exploratoire.
+
+L'**ACP** permet de décrire la structure multivariée des variables numériques, de résumer leur variabilité dans un nombre réduit de dimensions et d'étudier les contributions des variables aux principaux axes.
+
+La variable `is_fraud` n'intervient pas dans le calcul des composantes. Elle est utilisée a posteriori pour colorer la projection des individus et examiner si les deux classes présentent des structures différentes.
+
+Les identifiants ne sont pas utilisés comme variables explicatives.
+
+# 1. Packages et importation des données
+
+```{r}
+set.seed(12112026)
+
+library(tidyverse)
+library(irlba)
+library(knitr)
+
+theme_set(theme_minimal())
+```
+
+```{r}
+train_uid <- readr::read_csv(
+  "../data-processed/train_transaction_with_uid.csv",
+  show_col_types = FALSE
+)
+```
+
+On vérifie la présence de la variable cible et le niveau d'agrégation du jeu de données.
+
+```{r}
+stopifnot("is_fraud" %in% names(train_uid))
+
+train_uid |>
+  summarise(
+    n_individus = n(),
+    n_variables = ncol(train_uid),
+    n_fraudes = sum(as.character(is_fraud) %in% c("1", "TRUE", "true"), na.rm = TRUE),
+    proportion_fraudes = mean(as.character(is_fraud) %in% c("1", "TRUE", "true"), na.rm = TRUE)
+  ) |>
+  knitr::kable(digits = 4)
+```
+
+```{r}
+train_uid |>
+  count(is_fraud) |>
+  mutate(proportion = n / sum(n)) |>
+  knitr::kable(digits = 4)
+```
+
+# 2. Construction de la matrice explicative
+
+On retire la cible `is_fraud` et les identifiants éventuels. Seules les variables numériques sont conservées pour l'ACP. Cette sélection évite notamment de traiter un identifiant ou une variable qualitative codée en texte comme une mesure quantitative.
+
+La liste des variables exclues est à vérifier au regard de la construction de `train_by_uid.csv`. Si d'autres colonnes sont des identifiants ou des variables calculées à partir de la cible, elles doivent également être retirées.
+
+```{r}
+id_vars <- c(
+  "uid_k4", "uid_k4_complete", "uid_k4_n_transactions", "transaction_id"
+)
+
+id_vars <- intersect(id_vars, names(train_uid))
+
+data_model <- train_uid |>
+  mutate(
+    is_fraud = case_when(
+      as.character(is_fraud) %in% c("1", "TRUE", "true") ~ "fraud",
+      as.character(is_fraud) %in% c("0", "FALSE", "false") ~ "non_fraud",
+      TRUE ~ as.character(is_fraud)
+    ),
+    is_fraud = factor(is_fraud, levels = c("non_fraud", "fraud"))
+  )
+
+stopifnot(!anyNA(data_model$is_fraud))
+
+X_raw <- data_model |>
+  dplyr::select(-is_fraud, -any_of(id_vars)) |>
+  dplyr::select(where(is.numeric))
+
+Y <- data_model$is_fraud
+
+tibble(
+  n_individus = nrow(X_raw),
+  n_variables_numeriques = ncol(X_raw),
+  n_variables_avec_valeurs_manquantes = sum(map_lgl(X_raw, ~ anyNA(.x))),
+  # Évite de convertir tout le tableau en matrice uniquement pour ce comptage.
+  n_valeurs_manquantes = sum(purrr::map_int(X_raw, ~ sum(is.na(.x))))
+) |>
+  knitr::kable()
+```
+
+## 2.1. Variabilité et valeurs manquantes
+
+```{r}
+missing_summary <- X_raw |>
+  summarise(across(
+    everything(),
+    ~ mean(is.na(.x))
+  )) |>
+  pivot_longer(
+    everything(),
+    names_to = "variable",
+    values_to = "proportion_manquante"
+  ) |>
+  arrange(desc(proportion_manquante))
+
+missing_summary |>
+  filter(proportion_manquante > 0) |>
+  slice_head(n = 30) |>
+  ggplot(aes(
+    x = reorder(variable, proportion_manquante),
+    y = proportion_manquante
+  )) +
+  geom_col() +
+  coord_flip() +
+  scale_y_continuous(labels = scales::percent) +
+  labs(
+    title = "Variables présentant le plus de valeurs manquantes",
+    x = NULL,
+    y = "Proportion de valeurs manquantes"
+  )
+```
+
+Les variables constantes ou quasi constantes n'apportent pas d'information à l'ACP. Elles seront retirées par la recette de prétraitement.
+
+# 3. ACP : analyse non supervisée
+
+## 3.1. Prétraitement
+
+L'ACP est sensible aux échelles de mesure. Les variables sont donc centrées et réduites. Les valeurs manquantes sont imputées par la médiane de chaque variable, et les variables sans variance sont supprimées.
+
+Pour cette exploration descriptive, la recette est estimée sur l'ensemble des individus. Cette démarche est adaptée à une ACP exploratoire non supervisée : il ne s'agit pas ici d'évaluer un modèle prédictif ni de mesurer ses performances sur un échantillon test.
+
+```{r}
+recipe_pca <- recipes::recipe(~ ., data = X_raw) |>
+  recipes::step_impute_median(recipes::all_numeric_predictors()) |>
+  recipes::step_zv(recipes::all_numeric_predictors()) |>
+  recipes::step_normalize(recipes::all_numeric_predictors())
+
+prep_pca <- recipes::prep(recipe_pca, training = X_raw, verbose = FALSE)
+
+# Conversion directe en matrice numérique dense : irlba travaille sur une
+# matrice et cette écriture évite de conserver inutilement un data.frame
+# supplémentaire en mémoire.
+X_pca <- recipes::bake(prep_pca, new_data = X_raw) |>
+  as.matrix()
+
+storage.mode(X_pca) <- "double"
+
+stopifnot(
+  nrow(X_pca) == nrow(X_raw),
+  ncol(X_pca) >= 3,
+  all(is.finite(X_pca))
+)
+
+# Les objets de préparation ne sont plus nécessaires après la conversion.
+rm(prep_pca, recipe_pca)
+invisible(gc())
+```
+
+## 3.2. Calcul de l'ACP
+
+```{r}
+# irlba calcule uniquement les premières composantes demandées.
+# On garde au maximum 10 axes, en respectant les contraintes de dimension
+# de la décomposition tronquée (n < min(n_lignes, n_colonnes)).
+ncp_pca <- min(
+  10L,
+  ncol(X_pca) - 1L,
+  nrow(X_pca) - 1L
+)
+
+stopifnot(ncp_pca >= 2L)
+
+res_pca <- irlba::prcomp_irlba(
+  X_pca,
+  n = ncp_pca,
+  center = FALSE,
+  scale. = FALSE
+)
+
+# La matrice X_pca reste disponible pour calculer l'inertie totale
+# et pour documenter le prétraitement.
+```
+
+Les variables ont déjà été centrées et réduites lors du prétraitement ; `center = FALSE` et `scale. = FALSE` évitent donc un second centrage ou une seconde standardisation.
+
+## 3.3. Variance expliquée
+
+```{r}
+# Valeurs propres
+eigenvalues <- res_pca$sdev^2
+
+# Chaque variable a une variance empirique égale à 1 après step_normalize().
+# L'inertie totale est donc égale au nombre de variables. Cette expression
+# évite de calculer X_pca^2, qui créerait une matrice temporaire volumineuse.
+inertie_totale <- ncol(X_pca)
+
+# Pourcentage de variance expliquée par chaque axe calculé
+variance_pct <- eigenvalues / inertie_totale * 100
+
+# Tableau récapitulatif
+eig_pca <- tibble(
+  composante = paste0("Dim.", seq_along(eigenvalues)),
+  valeur_propre = eigenvalues,
+  variance_pct = variance_pct,
+  variance_cumulee_pct = cumsum(variance_pct)
+)
+
+eig_pca |>
+  knitr::kable(digits = 2)
+```
+
+On examine la part de variance expliquée cumulée afin de quantifier la réduction dimensionnelle permise par l'ACP.
+
+```{r}
+ggplot(eig_pca, aes(
+  x = composante,
+  y = variance_pct
+)) +
+  geom_col() +
+  geom_text(
+    aes(label = round(variance_pct, 1)),
+    vjust = -0.3
+  ) +
+  labs(
+    title = "Éboulis des valeurs propres",
+    x = "Composantes principales",
+    y = "Variance expliquée (%)"
+  )
+```
+
+## 3.4. Projection des individus
+
+La couleur représente ici la classe de fraude. La cible est utilisée uniquement pour faciliter la lecture du graphique : elle n'intervient pas dans le calcul de l'ACP.
+
+```{r}
+ind_pca <- as_tibble(res_pca$x) |>
+  mutate(is_fraud = Y)
+
+ggplot(ind_pca, aes(
+  x = PC1,
+  y = PC2,
+  color = is_fraud
+)) +
+  geom_point(alpha = 0.4, size = 1) +
+  labs(
+    title = "Projection des clients sur le premier plan factoriel",
+    x = paste0("PC1 (", round(eig_pca$variance_pct[1], 1), " %)"),
+    y = paste0("PC2 (", round(eig_pca$variance_pct[2], 1), " %)"),
+    color = "Classe"
+  )
+```
+
+Une éventuelle séparation visuelle des classes peut suggérer une structure discriminante, mais elle ne constitue pas une mesure de performance prédictive. Le déséquilibre entre classes peut également rendre les fraudes peu visibles sur ce graphique.
+
+## 3.5. Contributions des variables
+
+Les contributions indiquent quelles variables participent le plus à la construction de chaque axe. Elles sont différentes des corrélations : une contribution élevée signifie qu'une variable participe fortement à la définition de l'axe.
+
+```{r}
+var_contrib <- as_tibble(
+  res_pca$rotation^2 * 100,
+  rownames = "variable"
+)
+
+top_contributions <- function(data, dimension, n = 15) {
+  data |>
+    dplyr::select(variable, all_of(dimension)) |>
+    arrange(desc(.data[[dimension]])) |>
+    slice_head(n = n)
+}
+
+top_contributions(var_contrib, "PC1") |>
+  knitr::kable(digits = 2)
+
+top_contributions(var_contrib, "PC2") |>
+  knitr::kable(digits = 2)
+```
+
+```{r}
+var_contrib |>
+  dplyr::select(variable, PC1) |>
+  slice_max(PC1, n = 15) |>
+  ggplot(aes(
+    x = reorder(variable, PC1),
+    y = PC1
+  )) +
+  geom_col() +
+  coord_flip() +
+  labs(
+    title = "Contributions à la première composante",
+    x = NULL,
+    y = "Contribution (%)"
+  )
+```
+
+## 3.6. Cercle des corrélations
+
+`prcomp_irlba()` renvoie les vecteurs propres dans `rotation`. Comme les
+variables ont été standardisées avant l'ACP, les coordonnées des variables
+dans le cercle des corrélations sont obtenues en multipliant les vecteurs
+propres par les écarts-types des composantes.
+
+```{r}
+var_coord <- sweep(
+  res_pca$rotation,
+  MARGIN = 2,
+  STATS = res_pca$sdev,
+  FUN = "*"
+) |>
+  as.data.frame() |>
+  tibble::rownames_to_column("variable") |>
+  as_tibble()
+
+ggplot(var_coord, aes(x = PC1, y = PC2)) +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "grey65") +
+  geom_vline(xintercept = 0, linetype = "dashed", color = "grey65") +
+  geom_segment(
+    aes(x = 0, y = 0, xend = PC1, yend = PC2),
+    arrow = grid::arrow(length = grid::unit(0.12, "cm")),
+    alpha = 0.55
+  ) +
+  geom_text(
+    aes(label = variable),
+    size = 2.5,
+    check_overlap = TRUE,
+    vjust = -0.4
+  ) +
+  coord_equal(xlim = c(-1, 1), ylim = c(-1, 1)) +
+  labs(
+    title = "Cercle des corrélations",
+    x = paste0("PC1 (", round(eig_pca$variance_pct[1], 1), " %)"),
+    y = paste0("PC2 (", round(eig_pca$variance_pct[2], 1), " %)")
+  )
+```
+
+Le cercle des corrélations permet d'étudier les relations entre variables dans le premier plan factoriel. Deux variables proches et orientées dans la même direction sont positivement corrélées dans ce plan ; deux variables opposées sont négativement corrélées. Une interprétation doit tenir compte de la part de variance expliquée par les axes représentés.
+
+**Limite de l'ACP tronquée :** seules les `ncp_pca` premières composantes sont calculées. La variance cumulée affichée correspond donc à ces axes calculés et ne représente pas nécessairement toute la variance du jeu de données.

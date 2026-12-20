@@ -4,17 +4,30 @@ project:
 
 format:
   html:
-    theme: superhero
+    theme: cosmo
 
 website:
   navbar:
     background: primary
     search: true
     left:
-      - text: "Home"
+      - text: "Accueil"
         href: index.qmd
-      - notebooks\00_data_import.qmd
-      - notebooks\01_fraudulent_client.qmd
-      - notebooks\02_PCA.qmd
-      - notebooks\03_elasticnet.qmd
-      - notebooks\04_splines_logistic.qmd
+      - text: "Analyses"
+        menu:
+          - text: "EDA"
+            href: notebooks\00_eda_ieee_fraud_detection.qmd
+          - text: "Reconstruction Clients"
+            href: notebooks\01_reconstruction_clients.qmd
+          - text: "ACP"
+            href: notebooks\02_ACP.qmd
+          - text: "Régression logistique pénalisée"
+            href: notebooks\04_regression_logistique.qmd
+          - text: "Logistique ACP + Splines"
+            href: notebooks\05_logistique_acp_splines.qmd
+          - text: "Random Forest"
+            href: notebooks\06_random_forest.qmd
+          - text: "Comparaison des modèles"
+            href: notebooks\07_comparaison_modeles.qmd
+      - text: "Rapport"
+        href: https://thomas-arocena.github.io/fraud_detection_prediction/notebooks/rapport.pdf)

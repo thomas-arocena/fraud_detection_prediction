@@ -1,0 +1,795 @@
+---
+title: "Reconstruction des clients"
+subtitle: "Étude de sensibilité des identifiants proxy dans IEEE-CIS Fraud Detection"
+lang: fr
+format:
+  html:
+    toc: true
+    toc-depth: 3
+    number-sections: true
+    code-fold: true
+    code-tools: true
+execute:
+  echo: true
+  warning: false
+  message: false
+---
+
+# Objectifs
+
+Dans le jeu de données IEEE-CIS Fraud Detection, chaque ligne correspond à une transaction. La compétition ne fournit pas d'identifiant client directement exploitable. Plusieurs variables relatives à la carte bancaire et au domaine de messagerie peuvent néanmoins servir à rapprocher des transactions susceptibles d'être associées au même porteur.
+
+Ce notebook étudie cette possibilité. Il s'agit d'une démarche de **record linkage** (appariement d'enregistrements) : construire des groupes de transactions à partir de caractéristiques communes, puis étudier la cohérence de ces groupes.
+
+L'identifiant obtenu sera appelé *identifiant client proxy*. Il ne doit pas être interprété comme une identité réelle : plusieurs personnes peuvent partager certaines caractéristiques et une même personne peut utiliser plusieurs cartes ou adresses électroniques.
+
+## Questions étudiées
+
+1. Quelle part des transactions dispose d'informations suffisamment complètes pour être rapprochée ?
+2. Comment le nombre et la taille des groupes évoluent-ils selon les variables utilisées ?
+3. L'ajout de variables rend-il les groupes plus petits et plus spécifiques ?
+4. Existe-t-il des groupes anormalement volumineux, potentiellement dus à des rapprochements artificiels ?
+5. Les conclusions sont-elles robustes au choix de la définition du client proxy ?
+
+::: {.callout-important}
+**Périmètre de l'étude.** La variable `isFraud` n'est jamais utilisée pour construire les groupes. Elle pourra être mobilisée dans une étude ultérieure, mais elle ne constitue pas une information d'identification du client. Ce notebook ne cherche pas encore à construire des variables prédictives.
+:::
+
+# 1. Préparation des données
+
+## 1.1 Packages
+
+```{r}
+#| label: packages
+library(tidyverse)
+library(scales)
+library(knitr)
+library(janitor)
+```
+
+## 1.2 Chargement des données
+
+Adapter les chemins ci-dessous à l'organisation du projet. Le fichier `train_transaction.csv` doit être le fichier complet de la compétition, et non un extrait tronqué.
+
+```{r}
+#| label: data-paths
+transaction_path <- "../data-raw/train_transaction.csv"
+identity_path    <- "../data-raw/train_identity.csv"
+
+if (!file.exists(transaction_path)) {
+  stop(
+    "Fichier introuvable : ", transaction_path,
+    ". Modifiez transaction_path pour pointer vers train_transaction.csv."
+  )
+}
+
+train_transaction <- read_csv(
+  transaction_path,
+  show_col_types = FALSE
+)
+
+# Le fichier identity n'est pas nécessaire pour les clés étudiées ici.
+# Il est chargé et joint pour conserver la possibilité d'analyses ultérieures.
+if (file.exists(identity_path)) {
+  train_identity <- read_csv(identity_path, show_col_types = FALSE)
+
+  train <- train_transaction |>
+    left_join(train_identity, by = "TransactionID")
+} else {
+  train <- train_transaction
+  message("Fichier identity absent : poursuite avec les seules données transaction.")
+}
+
+glimpse(train)
+```
+
+La jointure avec `train_identity` est une jointure gauche : toutes les transactions sont conservées. Les variables `id_*`, `DeviceType` et `DeviceInfo` ne sont pas utilisées dans les définitions de clés de référence ci-dessous. Elles pourront faire l'objet d'une étude complémentaire.
+
+## 1.3 Vérifications initiales
+
+```{r}
+#| label: data-checks
+stopifnot("TransactionID" %in% names(train))
+
+train |>
+  summarise(
+    n_transactions = n(),
+    n_ids_distincts = n_distinct(TransactionID),
+    n_ids_manquants = sum(is.na(TransactionID))
+  ) |>
+  kable()
+```
+
+On vérifie que les variables retenues existent bien dans les données.
+
+```{r}
+#| label: identification-variables
+uid_variables <- c(
+  "card1", "card2", "card3", "card4", "card5", "card6",
+  "P_emaildomain"
+)
+
+missing_columns <- setdiff(uid_variables, names(train))
+
+if (length(missing_columns) > 0) {
+  stop(
+    "Variables d'identification absentes : ",
+    paste(missing_columns, collapse = ", ")
+  )
+}
+```
+
+# 2. Comprendre les variables d'identification
+
+## 2.1 Nature des variables
+
+Les variables `card1` à `card6` décrivent des caractéristiques associées à la carte ou au moyen de paiement. `P_emaildomain` correspond au domaine de l'adresse électronique de l'acheteur.
+
+Ces variables sont hétérogènes : certaines sont numériques dans le fichier, mais représentent des catégories ou des codes. Il ne faut donc pas les traiter comme des mesures quantitatives continues ni calculer leur moyenne pour construire un profil client.
+
+La démarche retenue consiste à comparer des **clés de rapprochement exact** : deux transactions appartiennent au même groupe si elles ont exactement les mêmes valeurs pour toutes les composantes de la clé considérée.
+
+## 2.2 Taux de valeurs manquantes
+
+```{r}
+#| label: missingness-identification
+missing_summary <- train |>
+  summarise(
+    across(
+      all_of(uid_variables),
+      ~ mean(is.na(.x)),
+      .names = "{.col}"
+    )
+  ) |>
+  pivot_longer(
+    everything(),
+    names_to = "variable",
+    values_to = "missing_rate"
+  ) |>
+  mutate(
+    missing_rate = percent(missing_rate, accuracy = 0.1),
+    variable = fct_reorder(variable, as.numeric(parse_number(missing_rate)))
+  )
+
+missing_summary |>
+  mutate(missing_rate = as.numeric(parse_number(missing_rate)) / 100) |>
+  ggplot(aes(x = fct_reorder(variable, missing_rate), y = missing_rate)) +
+  geom_col() +
+  coord_flip() +
+  scale_y_continuous(labels = percent) +
+  labs(
+    title = "Part de valeurs manquantes dans les variables d'identification",
+    x = NULL,
+    y = "Valeurs manquantes"
+  ) +
+  theme_minimal()
+```
+
+Les valeurs manquantes sont un enjeu central. Si deux transactions ont `card2 = NA`, cela ne signifie pas que cette composante est identique chez les deux porteurs. Regrouper toutes les valeurs manquantes comme une modalité commune pourrait donc créer des rapprochements artificiels.
+
+Pour limiter ce risque, la règle principale de ce notebook est la suivante :
+
+- une transaction dont toutes les composantes de la clé sont renseignées peut être rapprochée d'autres transactions ;
+- une transaction ayant au moins une composante manquante sur cette clé n'est pas rapprochée sur cette clé et reçoit un groupe individuel.
+
+Cette règle est conservatrice. Elle évite les rapprochements dus aux valeurs manquantes, au prix d'une couverture plus faible.
+
+## 2.3 Complétude des combinaisons
+
+```{r}
+#| label: key-completeness
+key_completeness <- train |>
+  transmute(
+    n_missing_key = rowSums(is.na(pick(all_of(uid_variables)))),
+    complete_key = n_missing_key == 0
+  ) |>
+  count(n_missing_key, complete_key) |>
+  mutate(
+    share = n / sum(n),
+    label = if_else(
+      complete_key,
+      "Clé complète",
+      paste0(n_missing_key, " composante(s) manquante(s)")
+    )
+  )
+
+key_completeness |>
+  select(label, n, share) |>
+  mutate(share = percent(share, accuracy = 0.1)) |>
+  kable(
+    col.names = c("Complétude", "Transactions", "Part"),
+    caption = "Complétude de la clé maximale"
+  )
+```
+
+# 3. Définir plusieurs stratégies de reconstruction
+
+Comparer plusieurs clés permet de mesurer la sensibilité de la reconstruction au choix des variables. On commence avec une clé peu restrictive, puis on ajoute progressivement de l'information.
+
+Les stratégies proposées sont :
+
+| Stratégie | Variables | Interprétation |
+|---|---|---|
+| K1 | `card1` | Regroupement très large, fondé sur une seule caractéristique |
+| K2 | `card1`, `card2` | Ajout d'une caractéristique de carte |
+| K3 | `card1`, `card2`, `card3`, `card5`, `card6` | Clé carte plus détaillée |
+| K4 | K3 + `card4` | Ajout du réseau/type de carte |
+| K5 | K4 + `P_emaildomain` | Clé maximale étudiée |
+
+L'ordre n'implique pas que la dernière clé est nécessairement la meilleure. Une clé très restrictive peut fragmenter les transactions d'un même porteur ; une clé trop permissive peut fusionner plusieurs porteurs.
+
+```{r}
+#| label: key-definitions
+key_definitions <- list(
+  K1_card1 = c("card1"),
+  K2_card1_card2 = c("card1", "card2"),
+  K3_card_attributes = c("card1", "card2", "card3", "card5", "card6"),
+  K4_card_with_card4 = c(
+    "card1", "card2", "card3", "card4", "card5", "card6"
+  ),
+  K5_card_and_email = c(
+    "card1", "card2", "card3", "card4", "card5", "card6",
+    "P_emaildomain"
+  )
+)
+
+map_dfr(
+  names(key_definitions),
+  \(strategy) tibble(
+    strategy = strategy,
+    variables = paste(key_definitions[[strategy]], collapse = " + "),
+    n_variables = length(key_definitions[[strategy]])
+  )
+) |>
+  kable(caption = "Définitions des clés candidates")
+```
+
+## 3.1 Fonction de construction des groupes
+
+La fonction ci-dessous produit une table contenant une ligne par transaction :
+
+- `TransactionID` : identifiant de la transaction ;
+- `strategy` : stratégie utilisée ;
+- `group_id` : identifiant du groupe proxy ;
+- `key_complete` : indique si la transaction a pu être rapprochée ;
+- `group_size` : nombre de transactions du groupe.
+
+Pour les clés incomplètes, un identifiant individuel fondé sur `TransactionID` est créé. Ainsi, deux transactions ayant des valeurs manquantes ne sont jamais rapprochées uniquement parce que leurs valeurs manquantes coïncident.
+
+```{r}
+#| label: grouping-function
+build_groups <- function(data, key_vars, strategy_name) {
+
+  required_vars <- c("TransactionID", key_vars)
+  absent_vars <- setdiff(required_vars, names(data))
+
+  if (length(absent_vars) > 0) {
+    stop("Variables absentes : ", paste(absent_vars, collapse = ", "))
+  }
+
+  if (anyDuplicated(data$TransactionID) > 0) {
+    stop("TransactionID doit être unique avant la construction des groupes.")
+  }
+
+  data_key <- data |>
+    select(TransactionID, all_of(key_vars)) |>
+    mutate(
+      key_complete = if_all(all_of(key_vars), ~ !is.na(.x))
+    )
+
+  complete_groups <- data_key |>
+    filter(key_complete) |>
+    group_by(across(all_of(key_vars))) |>
+    mutate(
+      group_id = paste0("G", cur_group_id())
+    ) |>
+    ungroup() |>
+    select(TransactionID, group_id)
+
+  incomplete_groups <- data_key |>
+    filter(!key_complete) |>
+    transmute(
+      TransactionID,
+      group_id = paste0("S_", TransactionID)
+    )
+
+  data_key |>
+    select(TransactionID, key_complete) |>
+    left_join(
+      bind_rows(complete_groups, incomplete_groups),
+      by = "TransactionID"
+    ) |>
+    add_count(group_id, name = "group_size") |>
+    mutate(strategy = strategy_name) |>
+    select(TransactionID, strategy, group_id, key_complete, group_size)
+}
+```
+
+Les identifiants `G...` ne sont valables qu'à l'intérieur d'une stratégie. Il ne faut pas comparer directement le numéro d'un groupe K1 avec celui d'un groupe K5 : les groupes sont définis par des partitions différentes.
+
+## 3.2 Construire toutes les partitions
+
+```{r}
+#| label: build-all-partitions
+group_assignments <- imap_dfr(
+  key_definitions,
+  \(key_vars, strategy_name) {
+    build_groups(
+      data = train,
+      key_vars = key_vars,
+      strategy_name = strategy_name
+    )
+  }
+)
+
+group_assignments |>
+  count(strategy, name = "n_transactions") |>
+  kable()
+```
+
+# 4. Évaluer la structure des groupes
+
+## 4.1 Indicateurs de synthèse
+
+Pour chaque stratégie, on calcule :
+
+- le nombre total de groupes ;
+- la proportion de transactions disposant d'une clé complète ;
+- la proportion de transactions appartenant à un groupe de taille supérieure à un ;
+- la taille médiane et maximale des groupes ;
+- le nombre de groupes contenant plusieurs transactions.
+
+La couverture correspond ici à la proportion de transactions dont toutes les composantes de la clé sont renseignées. Elle ne mesure pas la qualité de l'identification.
+
+```{r}
+#| label: partition-summary
+partition_summary <- group_assignments |>
+  group_by(strategy) |>
+  summarise(
+    n_transactions = n(),
+    n_groups = n_distinct(group_id),
+    coverage = mean(key_complete),
+    share_linked = mean(group_size > 1),
+    n_groups_multiple = n_distinct(group_id[group_size > 1]),
+    median_group_size = median(group_size),
+    mean_group_size = mean(group_size),
+    max_group_size = max(group_size),
+    .groups = "drop"
+  ) |>
+  mutate(
+    strategy = factor(strategy, levels = names(key_definitions))
+  ) |>
+  arrange(strategy)
+
+partition_summary |>
+  mutate(
+    coverage = percent(coverage, accuracy = 0.1),
+    share_linked = percent(share_linked, accuracy = 0.1)
+  ) |>
+  kable(
+    digits = 2,
+    caption = "Indicateurs de synthèse des partitions"
+  )
+```
+
+**Interprétation.** L'ajout de variables à une clé complète ne peut normalement que conserver ou subdiviser les groupes existants. Le nombre de groupes a donc tendance à augmenter, tandis que leur taille diminue. En revanche, la couverture peut diminuer, car une composante supplémentaire peut être manquante.
+
+## 4.2 Évolution du nombre de groupes et de la couverture
+
+```{r}
+#| label: groups-and-coverage
+summary_long <- partition_summary |>
+  select(strategy, n_groups, coverage) |>
+  pivot_longer(
+    cols = c(n_groups, coverage),
+    names_to = "indicator",
+    values_to = "value"
+  )
+
+ggplot(summary_long, aes(x = strategy, y = value, group = indicator)) +
+  geom_point(size = 2) +
+  facet_wrap(
+    ~ indicator,
+    scales = "free_y",
+    labeller = as_labeller(c(
+      n_groups = "Nombre de groupes",
+      coverage = "Couverture des clés"
+    ))
+  ) +
+  labs(
+    title = "Évolution de la partition selon la clé retenue",
+    x = "Stratégie",
+    y = NULL
+  ) +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 25, hjust = 1))
+```
+
+## 4.3 Distribution des tailles de groupes
+
+La distribution est généralement très asymétrique : beaucoup de groupes de petite taille peuvent coexister avec quelques groupes très volumineux. L'échelle logarithmique facilite la lecture.
+
+```{r}
+#| label: group-size-distribution
+group_sizes <- group_assignments |>
+  distinct(strategy, group_id, group_size)
+
+ggplot(group_sizes, aes(x = group_size)) +
+  geom_histogram(bins = 50) +
+  scale_x_log10() +
+  facet_wrap(~ strategy, scales = "free_y") +
+  labs(
+    title = "Distribution des tailles de groupes",
+    subtitle = "Échelle logarithmique sur l'axe des tailles",
+    x = "Nombre de transactions par groupe",
+    y = "Nombre de groupes"
+  ) +
+  theme_minimal()
+```
+
+## 4.4 Part des transactions isolées et des transactions rapprochées
+
+Un groupe de taille 1 ne permet pas de relier une transaction à une autre. Il peut correspondre à un client réellement observé une seule fois, ou à un client dont les informations sont trop incomplètes ou trop variables pour être rapprochées.
+
+```{r}
+#| label: isolated-vs-linked
+group_assignments |>
+  mutate(
+    group_type = if_else(
+      group_size == 1,
+      "Transaction isolée",
+      "Groupe multi-transactions"
+    )
+  ) |>
+  count(strategy, group_type) |>
+  group_by(strategy) |>
+  mutate(share = n / sum(n)) |>
+  ggplot(aes(x = strategy, y = share, fill = group_type)) +
+  geom_col(position = "fill") +
+  scale_y_continuous(labels = percent) +
+  labs(
+    title = "Part des transactions isolées et rapprochées",
+    x = "Stratégie",
+    y = "Part des transactions",
+    fill = NULL
+  ) +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 25, hjust = 1))
+```
+
+## 4.5 Examiner les groupes les plus volumineux
+
+Les groupes les plus volumineux méritent une attention particulière. Ils peuvent refléter un comportement réellement partagé, mais aussi une clé trop peu discriminante.
+
+```{r}
+#| label: largest-groups
+largest_groups <- group_assignments |>
+  distinct(strategy, group_id, group_size) |>
+  group_by(strategy) |>
+  slice_max(group_size, n = 10, with_ties = FALSE) |>
+  arrange(strategy, desc(group_size)) |>
+  ungroup()
+
+largest_groups |>
+  group_by(strategy) |>
+  mutate(rank = row_number()) |>
+  select(strategy, rank, group_size) |>
+  kable(caption = "Dix groupes les plus volumineux par stratégie")
+```
+
+Il est utile de regarder également la concentration : quelle part des transactions est portée par les 1 % de groupes les plus volumineux ?
+
+```{r}
+#| label: group-concentration
+concentration <- group_sizes |>
+  group_by(strategy) |>
+  arrange(desc(group_size), .by_group = TRUE) |>
+  mutate(
+    group_rank = row_number(),
+    cumulative_transactions = cumsum(group_size),
+    cumulative_share = cumulative_transactions / sum(group_size),
+    group_share = group_rank / n()
+  ) |>
+  ungroup()
+
+ggplot(concentration, aes(x = group_share, y = cumulative_share)) +
+  geom_line() +
+  geom_abline(
+    intercept = 0,
+    slope = 1,
+    linetype = "dashed",
+    colour = "grey50"
+  ) +
+  facet_wrap(~ strategy) +
+  scale_x_continuous(labels = percent) +
+  scale_y_continuous(labels = percent) +
+  labs(
+    title = "Concentration des transactions dans les groupes",
+    subtitle = "Groupes classés du plus grand au plus petit",
+    x = "Part cumulée des groupes",
+    y = "Part cumulée des transactions"
+  ) +
+  theme_minimal()
+```
+
+# 5. Étudier la stabilité des regroupements
+
+## 5.1 Pourquoi comparer les partitions ?
+
+Les différentes clés produisent des partitions des mêmes transactions. On souhaite savoir dans quelle mesure les rapprochements sont conservés lorsqu'on ajoute des variables.
+
+Deux situations sont à distinguer :
+
+- **Scission :** deux transactions rapprochées avec une clé courte ne le sont plus avec une clé plus détaillée.
+- **Rapprochement supplémentaire :** avec une clé moins restrictive, plusieurs transactions peuvent être regroupées alors qu'une clé plus détaillée les sépare.
+
+Avec la règle de complétude retenue, l'ajout d'une variable peut aussi rendre une transaction non rapprochable. La comparaison doit donc être effectuée sur les transactions dont les clés sont complètes pour les deux stratégies.
+
+## 5.2 Comparaison par paires de transactions
+
+Comparer toutes les paires est coûteux sur un jeu de données de grande taille. On utilise donc un échantillon reproductible de paires de transactions distinctes.
+
+Pour chaque paire, on observe si les deux transactions appartiennent au même groupe dans chaque stratégie. On calcule :
+- l'accord global : proportion de paires pour lesquelles les deux stratégies donnent la même décision ;
+- le Jaccard des rapprochements : proportion de paires rapprochées par les deux stratégies parmi les paires rapprochées par au moins l'une des deux.
+
+Le Jaccard se concentre sur les rapprochements positifs. L'accord global peut être élevé simplement parce que la grande majorité des paires de transactions ne sont pas rapprochées.
+
+```{r}
+#| label: pairwise-comparison-function
+compare_partitions <- function(assignments, strategy_a, strategy_b,
+                               n_pairs = 100000, seed = 2026) {
+
+  a <- assignments |>
+    filter(strategy == strategy_a) |>
+    select(TransactionID, group_a = group_id, complete_a = key_complete)
+
+  b <- assignments |>
+    filter(strategy == strategy_b) |>
+    select(TransactionID, group_b = group_id, complete_b = key_complete)
+
+  common <- inner_join(a, b, by = "TransactionID") |>
+    filter(complete_a, complete_b)
+
+  if (nrow(common) < 2) {
+    return(tibble(
+      strategy_a = strategy_a,
+      strategy_b = strategy_b,
+      n_transactions = nrow(common),
+      n_pairs = 0L,
+      agreement = NA_real_,
+      jaccard_links = NA_real_
+    ))
+  }
+
+  set.seed(seed)
+
+  possible_pairs <- choose(nrow(common), 2)
+  n_draw <- min(n_pairs, possible_pairs)
+
+  # Tirage de paires d'indices distincts.
+  pairs <- replicate(
+    n_draw,
+    sample.int(nrow(common), size = 2, replace = FALSE)
+  ) |>
+    t()
+
+  same_a <- common$group_a[pairs[, 1]] == common$group_a[pairs[, 2]]
+  same_b <- common$group_b[pairs[, 1]] == common$group_b[pairs[, 2]]
+
+  union_links <- sum(same_a | same_b)
+
+  tibble(
+    strategy_a = strategy_a,
+    strategy_b = strategy_b,
+    n_transactions = nrow(common),
+    n_pairs = n_draw,
+    agreement = mean(same_a == same_b),
+    jaccard_links = if_else(
+      union_links == 0,
+      NA_real_,
+      sum(same_a & same_b) / union_links
+    )
+  )
+}
+```
+
+```{r}
+#| label: compare-all-strategies
+strategy_pairs <- combn(names(key_definitions), 2, simplify = FALSE)
+
+partition_comparison <- map_dfr(
+  strategy_pairs,
+  \(pair) compare_partitions(
+    assignments = group_assignments,
+    strategy_a = pair[[1]],
+    strategy_b = pair[[2]],
+    n_pairs = 100000
+  )
+)
+
+partition_comparison |>
+  mutate(
+    agreement = percent(agreement, accuracy = 0.1),
+    jaccard_links = percent(jaccard_links, accuracy = 0.1)
+  ) |>
+  kable(
+    caption = "Stabilité des rapprochements entre stratégies"
+  )
+```
+
+Le Jaccard doit être interprété avec prudence : il dépend de l'échantillon de paires et du nombre de rapprochements. Une valeur faible indique que les liens exacts sont sensibles au changement de clé ; elle ne permet pas, à elle seule, de désigner la meilleure stratégie.
+
+# 6. Sensibilité aux variables ajoutées
+
+Une analyse complémentaire consiste à mesurer ce qui change lorsqu'on ajoute une seule composante à la clé. Les stratégies K1 à K5 ont été définies de façon progressive pour faciliter cette lecture.
+
+On s'intéresse notamment :
+- à la diminution de la taille des groupes ;
+- à l'augmentation du nombre de groupes ;
+- à la perte de couverture liée aux valeurs manquantes ;
+- à la part des transactions qui restent dans un groupe multi-transactions.
+
+```{r}
+#| label: sensitivity-table
+sensitivity_table <- partition_summary |>
+  mutate(
+    n_groups_change = n_groups - lag(n_groups),
+    coverage_change = coverage - lag(coverage),
+    linked_change = share_linked - lag(share_linked)
+  ) |>
+  select(
+    strategy,
+    n_groups,
+    n_groups_change,
+    coverage,
+    coverage_change,
+    share_linked,
+    linked_change,
+    median_group_size,
+    max_group_size
+  )
+
+sensitivity_table |>
+  mutate(
+    coverage = percent(coverage, accuracy = 0.1),
+    coverage_change = percent(coverage_change, accuracy = 0.1),
+    share_linked = percent(share_linked, accuracy = 0.1),
+    linked_change = percent(linked_change, accuracy = 0.1)
+  ) |>
+  kable(
+    digits = 2,
+    caption = "Sensibilité des indicateurs à l'ajout de variables"
+  )
+```
+
+# 7. Choisir une définition de référence
+
+## 7.1 Principes de décision
+
+Il n'existe pas de critère unique permettant de sélectionner la meilleure clé en l'absence d'une vérité terrain. Le choix doit reposer sur un compromis explicite.
+
+Une clé trop courte présente un risque de **fusion** : plusieurs porteurs distincts peuvent partager les mêmes valeurs. Une clé trop longue présente un risque de **fragmentation** : les transactions d'un même porteur peuvent différer sur au moins une composante, ou être séparées par des valeurs manquantes.
+
+Pour sélectionner une stratégie de référence, on examinera conjointement :
+
+1. **La couverture** : part des transactions disposant d'une clé complète.
+2. **La capacité de rapprochement** : part des transactions appartenant à un groupe de taille supérieure à un.
+3. **La taille des groupes** : médiane, maximum et distribution.
+4. **La concentration** : poids des groupes les plus volumineux.
+5. **La stabilité** : sensibilité des rapprochements à l'ajout de variables.
+
+La stratégie retenue ne sera donc pas nécessairement celle qui maximise le nombre de transactions rapprochées. Il faut éviter de privilégier artificiellement une clé permissive.
+
+## 7.2 Tableau comparatif final
+
+```{r}
+#| label: final-comparison
+partition_summary |>
+  select(
+    strategy,
+    n_groups,
+    coverage,
+    share_linked,
+    median_group_size,
+    max_group_size
+  ) |>
+  mutate(
+    coverage = percent(coverage, accuracy = 0.1),
+    share_linked = percent(share_linked, accuracy = 0.1)
+  ) |>
+  kable(
+    digits = 2,
+    caption = "Comparaison finale des stratégies candidates"
+  )
+```
+
+À ce stade, le choix doit être argumenté à partir des résultats effectivement obtenus. Il serait méthodologiquement incorrect de déclarer automatiquement K5 comme meilleure stratégie au seul motif qu'elle utilise le plus de variables.
+
+::: {.callout-warning}
+**Limite fondamentale.** Les diagnostics présentés évaluent la structure interne des groupes, pas leur identité réelle. Sans identifiant client externe ou échantillon annoté, il est impossible de calculer directement un taux de faux rapprochements et un taux de clients manqués. Les résultats doivent être présentés comme une étude de sensibilité de plusieurs identifiants proxy.
+:::
+
+# 8. Exporter les résultats
+
+On exporte les affectations transaction-groupe et les indicateurs de synthèse. Ces fichiers pourront être réutilisés dans un notebook consacré à la construction de profils comportementaux.
+
+```{r}
+#| label: export-results
+output_dir <- "../data-processed"
+
+if (!dir.exists(output_dir)) {
+  dir.create(output_dir, recursive = TRUE)
+}
+
+write_csv(
+  group_assignments,
+  file.path(output_dir, "transaction_client_proxy_assignments.csv")
+)
+
+write_csv(
+  partition_summary,
+  file.path(output_dir, "client_proxy_partition_summary.csv")
+)
+
+write_csv(
+  partition_comparison,
+  file.path(output_dir, "client_proxy_partition_comparison.csv")
+)
+```
+
+On garde la clé K4 :
+
+```{r}
+#| label: export-k4-dataset
+
+# Récupération des identifiants K4
+k4_assignments <- group_assignments |>
+  filter(strategy == "K4_card_with_card4") |>
+  select(
+    TransactionID,
+    uid_k4 = group_id,
+    uid_k4_complete = key_complete,
+    uid_k4_n_transactions = group_size
+  )
+
+# Enrichissement du dataset initial
+train_k4 <- train |>
+  left_join(
+    k4_assignments,
+    by = "TransactionID"
+  )
+
+# Vérification
+stopifnot(nrow(train_k4) == nrow(train))
+
+train_k4 |>
+  summarise(
+    n_transactions = n(),
+    n_clients_proxy = n_distinct(uid_k4),
+    share_complete = mean(uid_k4_complete),
+    share_linked = mean(uid_k4_n_transactions > 1)
+  ) |>
+  kable()
+```
+
+```{r}
+write_csv(
+  clean_names(train_k4),
+  file.path(output_dir, "train_transaction_with_uid.csv")
+)
+```
+
+# 9. Conclusion
+
+Cette étude permet de comparer plusieurs façons de construire un identifiant client proxy à partir des variables de carte et du domaine de messagerie.
+
+Les principaux enseignements à rédiger après exécution sont :
+
+- **Complétude :** quelle part des transactions peut être rapprochée pour chaque stratégie ?
+- **Granularité :** comment évolue la taille des groupes avec l'ajout de variables ?
+- **Groupes atypiques :** observe-t-on des groupes particulièrement volumineux qui pourraient signaler une clé trop permissive ?
+- **Stabilité :** les rapprochements sont-ils robustes au choix des variables ?
+- **Choix final :** quelle stratégie offre le compromis le plus défendable au regard de ces diagnostics ?
+
+La prochaine étape pourra consister à étudier les groupes retenus plus finement, puis à construire des variables comportementales historiques. Pour cette seconde étape, les statistiques devront être calculées uniquement à partir des transactions antérieures à la transaction étudiée afin d'éviter toute fuite d'information.

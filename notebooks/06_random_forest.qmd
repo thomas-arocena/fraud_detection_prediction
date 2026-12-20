@@ -1,0 +1,217 @@
+---
+title: "Random Forest"
+subtitle: "Modèle non linéaire de détection des transactions frauduleuses"
+lang: fr
+format:
+  html:
+    toc: true
+    toc-depth: 3
+    number-sections: true
+    code-fold: true
+    code-tools: true
+execute:
+  echo: true
+  warning: false
+  message: false
+---
+
+## Objectif
+
+La forêt aléatoire permet de modéliser des relations non linéaires et des interactions sans les spécifier explicitement. Elle est appliquée directement aux transactions, sans variable `uid` ni agrégation par client.
+
+```{r}
+#| label: setup
+set.seed(12112026)
+library(tidyverse)
+library(tidymodels)
+dir.create("../results", showWarnings = FALSE, recursive = TRUE)
+```
+
+## Importation des données brutes
+
+Les données sont au niveau **transaction**. Le fichier `train_transaction.csv` contient les transactions et la variable cible `isFraud`. Le fichier `train_identity.csv` apporte des informations complémentaires pour une partie des transactions. La jointure est réalisée sur `TransactionID`, sans agrégation et sans construction d'identifiant client.
+
+```{r}
+#| label: import-data
+transactions <- read_csv("../data-raw/train_transaction.csv",
+                          show_col_types = FALSE)
+identities <- read_csv("../data-raw/train_identity.csv",
+                       show_col_types = FALSE)
+
+stopifnot("TransactionID" %in% names(transactions),
+          "TransactionID" %in% names(identities),
+          "isFraud" %in% names(transactions))
+
+data <- transactions |>
+  left_join(identities, by = "TransactionID") |>
+  mutate(
+    isFraud = factor(if_else(isFraud == 1, "1", "0"),
+                     levels = c("1", "0"))
+  )
+
+stopifnot(!anyDuplicated(data$TransactionID))
+
+rm(transactions, identities)
+gc()
+```
+
+## Répartition de la variable cible
+
+```{r}
+#| label: class-balance
+data |>
+  count(isFraud) |>
+  mutate(proportion = n / sum(n)) |>
+  knitr::kable(digits = 4,
+               caption = "Répartition des transactions légitimes et frauduleuses")
+```
+
+La classe `"1"` correspond à une transaction frauduleuse. Elle est placée en premier dans les niveaux du facteur afin d'être considérée comme l'événement positif par `yardstick`.
+## Découpage apprentissage, validation et test
+
+Pour maîtriser le pic mémoire, les trois modèles sont ajustés sur le même échantillon stratifié de 20 % des transactions. La sélection est faite séparément dans chaque classe, puis le même découpage est appliqué : 60 % apprentissage, 15 % validation et 25 % test. La graine est identique dans les trois notebooks afin de rendre les comparaisons reproductibles. Les proportions de classes sont préservées.
+
+Cette restriction implique que les performances décrivent ici une modélisation sur échantillon et non un entraînement sur la totalité des transactions.
+
+```{r}
+#| label: split
+set.seed(12112026)
+data_sample <- data |>
+  group_by(isFraud) |>
+  slice_sample(prop = 0.20) |>
+  ungroup()
+
+splits <- initial_validation_split(
+  data_sample,
+  prop = c(0.60, 0.15),
+  strata = isFraud
+)
+
+rm(data, data_sample)
+gc()
+val_set <- validation_set(splits)
+```
+
+## Prétraitement
+
+Contrairement à la régression, la forêt aléatoire ne nécessite pas de standardisation. Les variables catégorielles sont imputées, les modalités rares regroupées puis encodées. Les variables numériques manquantes sont imputées par la médiane. Les identifiants sont exclus des prédicteurs.
+
+```{r}
+#| label: recipe
+data_train <- training(splits)
+
+rf_rec <- recipe(isFraud ~ ., data = data_train) |>
+  update_role(TransactionID, TransactionDT, new_role = "id variable") |>
+  step_mutate(across(where(is.logical), as.numeric)) |>
+  step_string2factor(all_nominal_predictors()) |>
+  step_unknown(all_nominal_predictors()) |>
+  step_other(all_nominal_predictors(), threshold = 0.01) |>
+  step_dummy(all_nominal_predictors()) |>
+  step_zv(all_predictors()) |>
+  step_impute_median(all_numeric_predictors())
+
+rm(data_train)
+gc()
+```
+
+## Modèle et réglage des hyperparamètres
+
+Le moteur `ranger` est utilisé avec 200 arbres. La grille explore `mtry` (nombre de variables candidates à chaque division) et `min_n` (effectif minimal d'un nœud terminal). `mtry` est borné après préparation de la recette.
+
+```{r}
+#| label: tuning
+rf_mod <- rand_forest(mtry = tune(), min_n = tune(), trees = 200) |>
+  set_engine("ranger", importance = "impurity") |>
+  set_mode("classification")
+
+rf_wf <- workflow() |>
+  add_model(rf_mod) |>
+  add_recipe(rf_rec)
+
+rf_grid <- grid_regular(
+  mtry(range = c(2L, 30L)),
+  min_n(range = c(10L, 30L)),
+  levels = 2
+)
+
+rf_res <- tune_grid(
+  rf_wf,
+  resamples = val_set,
+  grid = rf_grid,
+  metrics = metric_set(roc_auc, pr_auc),
+  control = control_grid(save_pred = FALSE, verbose = TRUE)
+)
+
+show_best(rf_res, metric = "pr_auc", n = 10)
+best_rf <- select_best(rf_res, metric = "pr_auc")
+```
+
+## Évaluation finale sur le jeu de test
+
+Le modèle final est réajusté sur la partie apprentissage + validation de cet échantillon, puis évalué sur sa partie test.
+
+```{r}
+#| label: final-fit
+final_rf_wf <- finalize_workflow(rf_wf, best_rf)
+
+# Conserver séparément les identifiants : la recette les exclut des prédicteurs.
+test_ids <- testing(splits) |> pull(TransactionID)
+
+last_rf <- last_fit(
+  final_rf_wf,
+  split = splits,
+  metrics = metric_set(roc_auc, pr_auc, accuracy, sens, spec)
+)
+
+metrics_rf <- collect_metrics(last_rf)
+pred_rf <- collect_predictions(last_rf)
+
+# Les prédictions de last_fit suivent l'ordre des observations du jeu de test.
+stopifnot(nrow(pred_rf) == length(test_ids))
+pred_rf <- pred_rf |>
+  mutate(TransactionID = test_ids, .before = 1)
+rm(test_ids)
+gc()
+
+metrics_rf |> knitr::kable(digits = 4)
+```
+
+```{r}
+#| label: curves
+pred_rf |> roc_curve(truth = isFraud, .pred_1) |> autoplot() +
+  labs(title = "Courbe ROC — Random Forest")
+
+pred_rf |> pr_curve(truth = isFraud, .pred_1) |> autoplot() +
+  labs(title = "Courbe précision-rappel — Random Forest")
+```
+
+## Importance des variables
+
+L'importance par diminution d'impureté est une mesure exploratoire, non causale. Elle peut favoriser les variables continues ou celles présentant de nombreuses modalités.
+
+```{r}
+#| label: importance
+rf_fit <- extract_fit_parsnip(extract_workflow(last_rf))
+rf_importance <- enframe(rf_fit$fit$variable.importance,
+                         name = "variable", value = "importance") |>
+  slice_max(importance, n = 20)
+
+ggplot(rf_importance, aes(importance, fct_reorder(variable, importance))) +
+  geom_col() +
+  theme_minimal() +
+  labs(title = "20 variables les plus importantes — Random Forest",
+       x = "Importance (diminution d'impureté)", y = NULL)
+```
+
+## Export des prédictions
+
+```{r}
+#| label: export
+pred_rf |>
+  transmute(TransactionID, isFraud,
+            prob_rf = .pred_1,
+            class_rf = .pred_class) |>
+  write_csv("../results/predictions_rf.csv")
+
+write_csv(metrics_rf, "../results/metrics_rf.csv")
+```

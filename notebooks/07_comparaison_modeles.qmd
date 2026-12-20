@@ -1,0 +1,280 @@
+---
+title: "Comparaison des trois modèles"
+subtitle: "Régression logistique pénalisée, logistique avec ACP et splines, et Random Forest"
+lang: fr
+format:
+  html:
+    toc: true
+    toc-depth: 3
+    number-sections: true
+    code-fold: true
+    code-tools: true
+execute:
+  echo: true
+  warning: false
+  message: false
+---
+
+## Objectif
+
+Ce notebook compare les trois modèles entraînés dans les notebooks 04, 05 et 06. La comparaison porte sur les probabilités prédites sur **exactement les mêmes transactions du jeu de test**.
+
+Les trois modèles doivent avoir été exécutés avec les versions corrigées des notebooks adaptés à la contrainte mémoire. Ces versions utilisent le même échantillon stratifié (20 % des transactions), la même graine (`12112026`) et le même découpage (60 % apprentissage, 15 % validation, 25 % test).
+
+Les fichiers de prédictions doivent être présents dans `../results/` :
+
+- `predictions_logit.csv`
+- `predictions_pcr.csv`
+- `predictions_rf.csv`
+
+Chaque fichier doit contenir `TransactionID`, `isFraud` et la probabilité prédite propre au modèle. L'identifiant est une clé de rapprochement ; il n'est pas un prédicteur.
+
+## Préparation et importation
+
+```{r}
+#| label: setup
+library(tidyverse)
+library(tidymodels)
+library(scales)
+
+options(scipen = 999)
+```
+
+```{r}
+#| label: import
+path_logit <- "../results/predictions_logit.csv"
+path_pcr   <- "../results/predictions_pcr.csv"
+path_rf    <- "../results/predictions_rf.csv"
+
+fichiers <- c(path_logit, path_pcr, path_rf)
+stopifnot(all(file.exists(fichiers)))
+
+pred_logit <- read_csv(path_logit, show_col_types = FALSE)
+pred_pcr   <- read_csv(path_pcr, show_col_types = FALSE)
+pred_rf    <- read_csv(path_rf, show_col_types = FALSE)
+
+# Vérifier le schéma minimal avant toute jointure.
+stopifnot(
+  all(c("TransactionID", "isFraud", "prob_logit") %in% names(pred_logit)),
+  all(c("TransactionID", "isFraud", "prob_pcr") %in% names(pred_pcr)),
+  all(c("TransactionID", "isFraud", "prob_rf") %in% names(pred_rf))
+)
+
+# Une ligne par transaction est indispensable pour une comparaison valide.
+stopifnot(
+  !anyNA(pred_logit$TransactionID),
+  !anyNA(pred_pcr$TransactionID),
+  !anyNA(pred_rf$TransactionID),
+  !anyDuplicated(pred_logit$TransactionID),
+  !anyDuplicated(pred_pcr$TransactionID),
+  !anyDuplicated(pred_rf$TransactionID)
+)
+```
+
+## Vérification de la cohérence des jeux de prédictions
+
+On ne suppose pas que les lignes des trois fichiers sont dans le même ordre : les prédictions sont rapprochées par `TransactionID`. On vérifie ensuite que les trois modèles portent sur le même ensemble de transactions et que la cible observée est identique pour chaque transaction.
+
+```{r}
+#| label: checks
+ids_logit <- sort(pred_logit$TransactionID)
+ids_pcr   <- sort(pred_pcr$TransactionID)
+ids_rf    <- sort(pred_rf$TransactionID)
+
+stopifnot(
+  identical(ids_logit, ids_pcr),
+  identical(ids_logit, ids_rf)
+)
+
+# Harmoniser explicitement le type et l'ordre des classes.
+pred_logit <- pred_logit |>
+  mutate(isFraud = factor(as.character(isFraud), levels = c("1", "0")))
+pred_pcr <- pred_pcr |>
+  mutate(isFraud = factor(as.character(isFraud), levels = c("1", "0")))
+pred_rf <- pred_rf |>
+  mutate(isFraud = factor(as.character(isFraud), levels = c("1", "0")))
+
+# Rassembler les prédictions par clé, sans dépendre de l'ordre des fichiers.
+predictions <- pred_logit |>
+  select(TransactionID, isFraud, prob_logit) |>
+  inner_join(
+    pred_pcr |> select(TransactionID, isFraud_pcr = isFraud, prob_pcr),
+    by = "TransactionID"
+  ) |>
+  inner_join(
+    pred_rf |> select(TransactionID, isFraud_rf = isFraud, prob_rf),
+    by = "TransactionID"
+  )
+
+stopifnot(
+  nrow(predictions) == nrow(pred_logit),
+  !anyNA(predictions),
+  identical(as.character(predictions$isFraud),
+            as.character(predictions$isFraud_pcr)),
+  identical(as.character(predictions$isFraud),
+            as.character(predictions$isFraud_rf))
+)
+
+predictions <- predictions |>
+  select(-isFraud_pcr, -isFraud_rf) |>
+  arrange(TransactionID)
+
+# Les probabilités doivent être numériques et comprises entre 0 et 1.
+stopifnot(
+  is.numeric(predictions$prob_logit),
+  is.numeric(predictions$prob_pcr),
+  is.numeric(predictions$prob_rf),
+  all(map_lgl(predictions |> select(starts_with("prob_")),
+              ~ all(is.finite(.x) & .x >= 0 & .x <= 1)))
+)
+
+# Taille et répartition de la cible effectivement évaluée.
+tibble(
+  n_transactions = nrow(predictions),
+  n_fraudes = sum(predictions$isFraud == "1"),
+  proportion_fraudes = mean(predictions$isFraud == "1")
+) |> knitr::kable(digits = 4)
+```
+
+Si une vérification échoue, ne pas poursuivre la comparaison : il faut d'abord vérifier que les trois notebooks de modèles ont utilisé les mêmes données, le même échantillonnage et la même graine, puis régénérer les trois exports.
+
+## Comparaison des performances de classement
+
+La ROC-AUC mesure la capacité à classer les transactions frauduleuses avant les transactions légitimes. La PR-AUC (aire sous la courbe précision-rappel) est particulièrement informative lorsque la classe fraude est minoritaire. Ces métriques sont calculées à partir des probabilités, sans fixer de seuil de décision.
+
+```{r}
+#| label: metrics-ranking
+metric_model <- function(data, nom, colonne) {
+  tibble(
+    modele = nom,
+    ROC_AUC = roc_auc_vec(
+      truth = data$isFraud,
+      estimate = data[[colonne]],
+      event_level = "first"
+    ),
+    PR_AUC = pr_auc_vec(
+      truth = data$isFraud,
+      estimate = data[[colonne]],
+      event_level = "first"
+    )
+  )
+}
+
+comparaison <- bind_rows(
+  metric_model(predictions, "Régression logistique pénalisée", "prob_logit"),
+  metric_model(predictions, "Logistique ACP + splines", "prob_pcr"),
+  metric_model(predictions, "Random Forest", "prob_rf")
+) |>
+  arrange(desc(PR_AUC))
+
+comparaison |> knitr::kable(digits = 4,
+  caption = "Performances de classement sur le jeu de test")
+
+comparaison |>
+  pivot_longer(c(ROC_AUC, PR_AUC),
+               names_to = "metrique", values_to = "score") |>
+  ggplot(aes(x = fct_reorder(modele, score, .fun = max),
+             y = score, fill = metrique)) +
+  geom_col(position = position_dodge(width = 0.8), width = 0.7) +
+  coord_flip() +
+  scale_y_continuous(limits = c(0, 1)) +
+  theme_minimal() +
+  labs(title = "Comparaison des performances de classement",
+       x = NULL, y = "Score", fill = "Métrique")
+```
+
+## Courbes ROC
+
+```{r}
+#| label: roc
+roc_data <- bind_rows(
+  roc_curve(predictions, truth = isFraud, prob_logit) |>
+    mutate(modele = "Régression logistique pénalisée"),
+  roc_curve(predictions, truth = isFraud, prob_pcr) |>
+    mutate(modele = "Logistique ACP + splines"),
+  roc_curve(predictions, truth = isFraud, prob_rf) |>
+    mutate(modele = "Random Forest")
+)
+
+ggplot(roc_data, aes(x = 1 - specificity, y = sensitivity,
+                     color = modele)) +
+  geom_path(linewidth = 1) +
+  geom_abline(linetype = 2, color = "grey60") +
+  coord_equal() +
+  theme_minimal() +
+  labs(title = "Courbes ROC sur le jeu de test",
+       x = "Taux de faux positifs (1 - spécificité)",
+       y = "Taux de vrais positifs (sensibilité)",
+       color = "Modèle")
+```
+
+## Courbes précision-rappel
+
+```{r}
+#| label: precision-recall
+pr_data <- bind_rows(
+  pr_curve(predictions, truth = isFraud, prob_logit) |>
+    mutate(modele = "Régression logistique pénalisée"),
+  pr_curve(predictions, truth = isFraud, prob_pcr) |>
+    mutate(modele = "Logistique ACP + splines"),
+  pr_curve(predictions, truth = isFraud, prob_rf) |>
+    mutate(modele = "Random Forest")
+)
+
+ggplot(pr_data, aes(x = recall, y = precision, color = modele)) +
+  geom_path(linewidth = 1) +
+  theme_minimal() +
+  labs(title = "Courbes précision-rappel sur le jeu de test",
+       x = "Rappel", y = "Précision", color = "Modèle")
+```
+
+## Analyse complémentaire à seuil fixe
+
+Les métriques précédentes évaluent le classement. Pour illustrer les décisions à un seuil de 0,5, on calcule également l'accuracy, la sensibilité, la spécificité et la précision. Ce seuil est conventionnel et n'est pas nécessairement optimal dans un contexte de fraude rare ; ces résultats sont donc descriptifs et ne doivent pas déterminer seuls le choix du modèle.
+
+```{r}
+#| label: threshold-metrics
+metric_threshold <- function(data, nom, colonne, seuil = 0.5) {
+  prediction <- factor(
+    if_else(data[[colonne]] >= seuil, "1", "0"),
+    levels = c("1", "0")
+  )
+
+  tibble(
+    modele = nom,
+    seuil = seuil,
+    accuracy = accuracy_vec(data$isFraud, prediction),
+    sensibilite = sens_vec(data$isFraud, prediction, event_level = "first"),
+    specificite = spec_vec(data$isFraud, prediction, event_level = "first"),
+    precision = precision_vec(data$isFraud, prediction, event_level = "first")
+  )
+}
+
+comparaison_seuil <- bind_rows(
+  metric_threshold(predictions, "Régression logistique pénalisée", "prob_logit"),
+  metric_threshold(predictions, "Logistique ACP + splines", "prob_pcr"),
+  metric_threshold(predictions, "Random Forest", "prob_rf")
+)
+
+comparaison_seuil |> knitr::kable(digits = 4,
+  caption = "Métriques calculées au seuil conventionnel de 0,5")
+```
+
+## Export des résultats comparatifs
+
+```{r}
+#| label: export
+dir.create("../results", showWarnings = FALSE, recursive = TRUE)
+
+write_csv(comparaison, "../results/comparaison_modeles_classement.csv")
+write_csv(comparaison_seuil, "../results/comparaison_modeles_seuil_05.csv")
+write_csv(predictions, "../results/predictions_comparees.csv")
+```
+
+## Discussion méthodologique
+
+La comparaison est valide uniquement si les trois exports correspondent aux mêmes transactions et à la même vérité terrain. C'est pourquoi le notebook vérifie les identifiants, l'unicité des lignes, les classes observées et la validité des probabilités avant de calculer les métriques.
+
+La ROC-AUC et la PR-AUC sont indépendantes d'un seuil de décision. La PR-AUC doit être particulièrement considérée compte tenu du déséquilibre de classes. Les métriques au seuil de 0,5 donnent une illustration du comportement des classifieurs, mais le seuil opérationnel devrait être choisi sur le jeu de validation, en fonction du compromis entre faux positifs, faux négatifs et coûts métier. Le jeu de test doit rester réservé à l'évaluation finale.
+
+Enfin, les performances obtenues décrivent des modèles entraînés sur l'échantillon stratifié de 20 % des transactions. Elles ne constituent pas une mesure des performances qu'auraient nécessairement obtenues les mêmes méthodes entraînées sur la totalité du jeu d'apprentissage.
