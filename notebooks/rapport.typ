@@ -657,7 +657,7 @@ Le réglage des hyperparamètres est volontairement limité afin de maîtriser l
 
 == 4.3. Régression logistique avec ACP ciblée et splines
 <régression-logistique-avec-acp-ciblée-et-splines>
-La deuxième approche conserve une régression logistique pénalisée, mais modifie le prétraitement. Une ACP ciblée est appliquée aux variables anonymisées #NormalTok("V1"); à #NormalTok("V339");. Le montant de transaction est transformé par (\(1 + )), puis représenté au moyen d'une spline naturelle afin de prendre en compte une relation potentiellement non linéaire avec le logit.
+La deuxième approche conserve une régression logistique pénalisée, mais modifie le prétraitement. Une ACP ciblée est appliquée aux variables anonymisées #NormalTok("V1"); à #NormalTok("V339");. Le montant de transaction est transformé par $log\(1 + upright("TransactionAmt")\)$, puis représenté au moyen d'une spline naturelle afin de prendre en compte une relation potentiellement non linéaire avec le logit.
 
 Cette approche cherche à réduire la dimension d'un ensemble de variables anonymisées tout en autorisant une forme plus flexible de l'effet du montant. Elle permet d'évaluer si ces transformations améliorent le classement par rapport à la régression logistique pénalisée appliquée aux variables transactionnelles préparées.
 
