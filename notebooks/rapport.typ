@@ -467,15 +467,17 @@ Les résultats de comparaison montrent que la forêt aléatoire obtient les meil
 #callout(
 body: 
 [
-Ce travail a été réalisé avec #strong[un recours massif à ChatGPT] (version gratuite). Notre démarche a été dans un premier temps d'explorer les données et de faire les modèles à la main. Ensuite nous avons utilisé ChatGPT pour optimiser le code, générer des visualisations et approfondir les analyses. La quasi totalité du code disponible sur le site et des visualisations ont été générés par ChatGPT.
+Ce travail a été réalisé avec #strong[un recours important à ChatGPT] (version gratuite). Notre démarche a été dans un premier temps d'explorer les données et de faire les modèles entièrement à la main. Ensuite nous avons utilisé ChatGPT pour optimiser le code, générer des visualisations et approfondir les analyses. La majorité des codes disponibles sur le site ainsi que les visualisations et commentaires ont été générés par ChatGPT. Cependant la structure du projet, les choix des packages et framework et des modèles ont été réalisés par nous-mêmes en amont.
 
 Voici le lien des conversations : #link("https://chatgpt.com/g/g-p-6b1feff200dc8191959cfe2390102447-analyse-de-donnees-de-fraude/project")[Projet ChatGPT]
+
+Nous n'avons pas eu recours à ChatGPT pour les précédents TDs donc nous avons jugé pertinent de l'utiliser ici pour voir ce que ça pourrait apporter. Au final, beaucoup de "slop", des documents extrèmement verbeux et une perte de contrôle très rapide sur les codes car une fois que l'on a délégué une partie, le reste suit.
 
 ]
 , 
 title: 
 [
-Important
+Usage de ChatGPT dans ce projet
 ]
 , 
 background_color: 
